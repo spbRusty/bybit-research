@@ -256,7 +256,7 @@ def _notify_report(verdict: str, *, coverage: str = "", screening: str = "",
     if not _should_notify(verdict):
         return
     lines = [_NOTIFY_HUMAN.get(verdict, verdict), ""]
-    if verdict == "CANDIDATE" and extra:
+    if extra:
         lines.extend([extra, ""])
     if coverage:
         lines.append(f"Данные: {coverage}")
@@ -272,8 +272,9 @@ def _notify_report(verdict: str, *, coverage: str = "", screening: str = "",
         lines.append(f"Что делать: {next_step}")
     lines.append("Дашборд: http://127.0.0.1:8420")
     body = "\n".join(lines)
-    if len(body) > 1800:
-        body = body[:1797] + "..."
+    raw = body.encode("utf-8")
+    if len(raw) > 3800:                      # ntfy limit — 4096 байт
+        body = raw[:3797].decode("utf-8", "ignore") + "..."
     _notify(verdict, body)
 
 
@@ -490,7 +491,7 @@ def main(argv: list[str] | None = None) -> int:
                if S.meets(cheap_o[hid], gates=GATES, require_months=False)
                and S.robust_meets(oos[hid], gates=GATES)
                and (stress[surv_key].get(hid) or -9) > 0]
-    winners.sort(key=lambda hid: -(oos[hid].get("t_hac") or -9))
+    winners.sort(key=lambda hid: -(cheap_d[hid].get("t_stat") or -9))
 
     out = {
         "created_at": datetime.now(tz=timezone.utc).isoformat(),
@@ -533,21 +534,53 @@ def main(argv: list[str] | None = None) -> int:
                  f"отбор {len(ok)} · validation {len(finalists)} · "
                  f"лучший gross {_bp(best)} bp при издержках {cost * 1e4:.1f} bp "
                  f"({'покрывает' if best >= cost else 'не покрывает'})")
-    if out["verdict"] == "CANDIDATE":
+    # Подробности для финального вердикта: воронка, лучший финалист по всем
+    # окнам, стресс издержек — чтобы решение читалось без открытия JSON.
+    detail = [
+        f"События: D {ev['discovery'].height / 1e6:.1f}M · "
+        f"V {ev['validation'].height / 1e6:.1f}M · OOS {ev['oos'].height / 1e6:.1f}M",
+        f"Воронка: {len(rows)} гипотез → BH {int(sig.sum())} → "
+        f"отбор {len(ok)} → validation {len(finalists)} → OOS {len(winners)}",
+        f"Издержки: {cost * 1e4:.0f} bp за круг (комиссия + проскальзывание)",
+    ]
+    if winners:
         f = out["finalist"]
-        gross = f["mean_net"] + cost    # test_hypothesis возвращает только net
+        hid = f["hypothesis_id"]
+        detail.append(f"Кандидат: {f['condition']} · {f['entry_side']} · "
+                      f"{f['horizon_min']}m")
+        detail.append(
+            f"D {_bp(full[hid]['mean_net'])} · V {_bp(validation[hid]['mean_net'])} · "
+            f"OOS {_bp(oos[hid]['mean_net'])} bp · n={oos[hid]['n']} · "
+            f"t_HAC={oos[hid].get('t_hac', float('nan')):.1f}")
+    elif finalists:
+        hid = max(finalists, key=lambda h: (oos[h].get("mean_net") or -9))
+        h = by_id[hid]
+        m_o = oos[hid]
+        detail.append(f"Лучший финалист: {h.condition} · {h.entry_side} · {h.horizon_min}m")
+        detail.append(
+            f"D {_bp(full[hid]['mean_net'])} · V {_bp(validation[hid]['mean_net'])} · "
+            f"OOS {_bp(m_o['mean_net'])} bp · n={m_o['n']} · "
+            f"t_OOS={(m_o.get('t_hac') or m_o.get('t_stat') or 0):.1f}")
+        stress_txt = " · ".join(
+            f"{float(k) * 1e4:.0f}bp {_bp(stress[k][hid])}"
+            for k in stress if hid in stress[k] and stress[k][hid] is not None)
+        if stress_txt:
+            detail.append(f"Стресс издержек на OOS: {stress_txt}")
+        detail.append("Не прошёл: OOS-нетто ≤ 0 или ломается на более дорогих издержках")
+    else:
+        detail.append(f"Ни одна гипотеза не прошла validation. Лучший gross "
+                      f"{_bp(best)} bp против издержек {cost * 1e4:.0f} bp")
+
+    if out["verdict"] == "CANDIDATE":
         _notify_report(
-            "CANDIDATE",
-            coverage=coverage, screening=screening, top=_top_lines(rows),
-            extra=(f"Кандидат: {f['condition']} · {f['entry_side']} · {f['horizon_min']}m · "
-                   f"n={f['n']} · t_HAC={f.get('t_hac', float('nan')):.2f} · "
-                   f"нетто {_bp(f['mean_net'])} bp"),
+            "CANDIDATE", coverage=coverage, screening=screening, top=_top_lines(rows),
+            extra="\n".join(detail),
             next_step=f"paper включится автоматически на следующем цикле; "
                       f"реальная торговля — только после совмещённой BH candle+L2.")
     else:
         _notify_report(
-            "NO_CANDIDATE",
-            coverage=coverage, screening=screening, top=None,
+            "NO_CANDIDATE", coverage=coverage, screening=screening, top=None,
+            extra="\n".join(detail),
             next_step=f"ничего не делать. Следующий шанс — с новыми данными "
                       f"или новыми гипотезами.")
     return _emit(out, ts)
