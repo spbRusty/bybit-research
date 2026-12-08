@@ -568,8 +568,8 @@ def main(argv: list[str] | None = None) -> int:
             detail.append(f"Стресс издержек на OOS: {stress_txt}")
         detail.append("Не прошёл: OOS-нетто ≤ 0 или ломается на более дорогих издержках")
     else:
-        detail.append(f"Ни одна гипотеза не прошла validation. Лучший gross "
-                      f"{_bp(best)} bp против издержек {cost * 1e4:.0f} bp")
+        detail.append(f"Ни одна гипотеза не покрыла издержки уже на discovery. "
+                      f"Лучший gross {_bp(best)} bp против {cost * 1e4:.0f} bp")
 
     if out["verdict"] == "CANDIDATE":
         _notify_report(
