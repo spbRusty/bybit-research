@@ -102,6 +102,11 @@ _THR_ABS = {
     "btc_trend_regime": 0.0,
 }
 
+# Пороги для lt отличаются от gt (иначе rsi_14 < 70 вместо oversold).
+_THR_ABS_LT = {
+    "rsi_14": 30.0,
+}
+
 
 def _condition_from_rule(rule: GenRule, df: pl.DataFrame) -> str:
     """Строит polars-выражение условия для правила."""
@@ -117,7 +122,9 @@ def _condition_from_rule(rule: GenRule, df: pl.DataFrame) -> str:
             return None
         return f"pl.col('{fid}') > {thr:.6g}"
     if rule.operator == "lt":
-        thr = _THR_ABS.get(fid)
+        thr = _THR_ABS_LT.get(fid)
+        if thr is None:
+            thr = _THR_ABS.get(fid)
         if thr is None:
             thr = _threshold(fid, "lt", df)
         if thr is None:

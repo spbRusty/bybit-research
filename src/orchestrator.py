@@ -148,13 +148,15 @@ def run_pipeline(limit: int | None = None, category: str | None = None,
                  hypothesis_specs: list[research_mod.Hypothesis] | None = None,
                  auto_paper: bool = False,
                  experiment_id: str | None = None,
-                 cycle_id: str | None = None) -> dict:
+                 cycle_id: str | None = None,
+                 prior_p_values: list[float] | None = None) -> dict:
     """Full pipeline with structured stage results. Returns acceptance report.
 
     Research Controller hooks:
       - hypothesis_specs: при задании заменяет штатную генерацию гипотез (§6);
       - auto_paper=False: гарантированно запрещает auto trigger MODE A (§14);
-      - experiment_id/cycle_id: попадают в acceptance report.
+      - experiment_id/cycle_id: попадают в acceptance report;
+      - prior_p_values: p-values прошлых тестов цикла для кумулятивного BH.
     """
     t0 = datetime.now(tz=timezone.utc)
     run_id = t0.strftime("%Y%m%dT%H%M%SZ")
@@ -319,7 +321,8 @@ def run_pipeline(limit: int | None = None, category: str | None = None,
 
     # --- 6. RESEARCH (discovery + validation + OOS metrics) ---
     result = research_mod.run_research(events, hypotheses=hypotheses,
-                                       oos_end=oos_end)
+                                       oos_end=oos_end,
+                                       prior_p_values=prior_p_values)
     rid = research_mod.save_result(result)
     logger.info("Research %s: candidates=%s", rid, result["candidates"])
 

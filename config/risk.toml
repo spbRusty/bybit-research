@@ -3,7 +3,7 @@ equity_start = 1_000.0
 risk_per_trade_pct = 0.01
 stop_k_vol = 2.0
 take_k_stop = 1.5
-slippage_bps = 2.0
+slippage_bps = 2.5   # 2.5/side + 15 round-trip = 20bp all-in, = research.survival_cost
 fee_round_trip = 0.0015
 
 # Position limits

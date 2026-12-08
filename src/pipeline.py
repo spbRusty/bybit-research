@@ -530,6 +530,21 @@ _VERDICT_PRIORITY = {
 }
 
 
+def _discovery_summary(result: dict) -> dict:
+    rows = result.get("discovery_results") or []
+    t_stats = [float(r["t_stat"]) for r in rows
+               if r.get("t_stat") is not None and np.isfinite(r["t_stat"])]
+    p_values = [float(r.get("p_value", 1.0)) for r in rows]
+    return {
+        "n_evaluated": len(rows),
+        "max_t_stat": max(t_stats) if t_stats else None,
+        "n_positive_t": sum(1 for t in t_stats if t > 0),
+        "p_values": p_values,
+        "n_prior_tests": int(result.get("n_prior_tests", 0)),
+        "n_tests_total": int(result.get("n_tests_total", len(p_values))),
+    }
+
+
 def build_acceptance_report(
     stages: list[StageResult],
     result: dict,
@@ -596,4 +611,5 @@ def build_acceptance_report(
         "reject_reasons": reject_reasons,
         "n_hypotheses": result.get("n_hypotheses", 0),
         "n_events_total": result.get("n_events_total", 0),
+        "discovery_summary": _discovery_summary(result),
     }

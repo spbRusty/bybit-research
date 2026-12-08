@@ -79,12 +79,12 @@ class TestConditionFromRule(unittest.TestCase):
     def _df(self):
         return _rules_df()
 
-    def test_abs_threshold_same_for_gt_and_lt(self):
+    def test_rsi_lt_uses_oversold_threshold(self):
         df = self._df()
         gt = hg._condition_from_rule(hg.GenRule("rsi_14", "gt"), df)
         lt = hg._condition_from_rule(hg.GenRule("rsi_14", "lt"), df)
         self.assertIn("pl.col('rsi_14') > 70", gt)
-        self.assertIn("pl.col('rsi_14') < 70", lt)
+        self.assertIn("pl.col('rsi_14') < 30", lt)
 
     def test_categorical_in_range_uses_is_in(self):
         df = self._df()

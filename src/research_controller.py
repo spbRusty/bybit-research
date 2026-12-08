@@ -55,6 +55,7 @@ def default_state() -> dict:
         "boundary": {},
         "budget_used": 0,
         "n_tests_cumulative": 0,
+        "test_p_values": [],
         "family_usage": {},
         "used_config_hashes": [],
         "tested_signatures": [],
@@ -307,6 +308,7 @@ class ResearchController:
         state["boundary"] = boundary
         state["budget_used"] = 0
         state["n_tests_cumulative"] = 0
+        state["test_p_values"] = []
         state["family_usage"] = {}
         # C1: история tested/used конфигураций переносится между циклами из журнала
         hashes, signatures = self._journal_history()
@@ -641,7 +643,8 @@ class ResearchController:
         try:
             report = self._runner(
                 limit=limit, category=category, hypothesis_specs=specs,
-                auto_paper=False, experiment_id=eid, cycle_id=cycle_id)
+                auto_paper=False, experiment_id=eid, cycle_id=cycle_id,
+                prior_p_values=list(state.get("test_p_values") or []))
         except Exception as e:  # infra-failure: эксперимент не считается сигналом
             error = str(e)
             logger.exception("Experiment %s failed: %s", eid, e)
@@ -670,6 +673,8 @@ class ResearchController:
             }
             ds = report.get("discovery_summary") or {}
             n_tests = ds.get("n_evaluated") or report.get("n_hypotheses", 0)
+            state["test_p_values"].extend(
+                float(p) for p in ds.get("p_values", []))
 
         self._journal_append({
             "experiment_id": eid,
