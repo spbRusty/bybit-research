@@ -46,7 +46,6 @@ NUMERIC = (pl.Float32, pl.Float64, pl.Int8, pl.Int16, pl.Int32, pl.Int64,
 SKIP_EXACT = {"entry_price", "open_time", "symbol", "category", "event_id",
                "ob_data_quality", "ob_ts_min_ms", "ob_ts_max_ms"}
 SKIP_PREFIX = ("return_", "mfe_", "mae_", "ob_post_", "post_signal")
-PERIODS = {name: (start, end) for name, start, end in _R["sample_periods"]}
 
 
 def _dt(s: str) -> pl.Expr:
@@ -56,10 +55,14 @@ def _dt(s: str) -> pl.Expr:
 
 def read_period(src: Path, cols: list[str], period: str,
                 periods: dict | None = None) -> pl.DataFrame:
-    start, end = (periods or PERIODS)[period]
+    start, end = (periods or R.period_bounds())[period]
+    if isinstance(start, str):
+        start = _dt(start)
+    if isinstance(end, str):
+        end = _dt(end)
     return (pl.scan_parquet(src)
             .select(cols)
-            .filter((pl.col("open_time") >= _dt(start)) & (pl.col("open_time") < _dt(end)))
+            .filter((pl.col("open_time") >= start) & (pl.col("open_time") < end))
             .collect())
 
 
@@ -137,8 +140,10 @@ def cheap_stats(df: pl.DataFrame, hyp: R.Hypothesis, cost: float) -> dict:
         cond = eval(hyp.condition, {"pl": pl})
     except Exception:
         return {"n": 0, "error": "condition"}
+    # NaN в форвардных доходностях (нет будущих цен у части символов) должен
+    # отбрасываться: иначе mean/t становятся NaN и гипотеза молча выпадает.
     sub = df.filter(cond).filter(
-        pl.col(hyp.target_column).is_not_null() & pl.col("entry_price").is_not_null())
+        pl.col(hyp.target_column).is_finite() & pl.col("entry_price").is_finite())
     n = sub.height
     if n == 0:
         return {"n": 0}
@@ -287,7 +292,7 @@ def main(argv: list[str] | None = None) -> int:
                if meets(cheap_o[hid], require_months=False)
                and robust_meets(oos[hid])
                and (stress[surv_key].get(hid) or -9) > 0]
-    winners.sort(key=lambda hid: -(oos[hid].get("t_stat") or -9))
+    winners.sort(key=lambda hid: -(cheap_d[hid].get("t_stat") or -9))
 
     out = {
         "created_at": datetime.now(tz=timezone.utc).isoformat(),

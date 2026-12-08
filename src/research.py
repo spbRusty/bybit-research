@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field, asdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import polars as pl
@@ -24,6 +24,12 @@ from src.stats import dependency_stats
 logger = logging.getLogger(__name__)
 
 _R = load_toml("research.toml")
+_F = load_toml("features.toml")
+
+# Purge между периодами: метка события — entry open(T+1) -> close(T+1+h).
+# Сдвигаем конец каждого периода, кроме последнего, на h_max + 2 минуты,
+# чтобы доходность не пересекала границу discovery/validation/oos.
+_PURGE = timedelta(minutes=int(max(_F.get("future_horizons_min", [0]))) + 2)
 
 D_v2 = datetime.fromisoformat
 
@@ -100,14 +106,17 @@ def test_hypothesis(events: pl.DataFrame, hyp: Hypothesis, cost: float) -> dict:
     except Exception as e:
         base["error"] = f"condition: {e}"
         return base
+    # NaN отбрасываем: иначе t/mean_net = NaN и метрики непригодны.
     sub = events.filter(cond).filter(
-        pl.col(hyp.target_column).is_not_null() &
-        pl.col("entry_price").is_not_null())
+        pl.col(hyp.target_column).is_finite() &
+        pl.col("entry_price").is_finite())
+    sub = sub.sort("open_time")
     n = sub.height
     if n == 0:
         return base
     side = 1.0 if hyp.entry_side == "long" else -1.0
     if hyp.stop_loss is not None and hyp.mae_column in sub.columns:
+        sub = sub.filter(pl.col(hyp.mae_column).is_finite())
         raw_ret = sub[hyp.target_column].to_numpy() * side
         mae = sub[hyp.mae_column].to_numpy() * side  # MAE for our side
         sl_hit = mae < -hyp.stop_loss
@@ -148,28 +157,53 @@ def benjamini_hochberg(p_values: np.ndarray, q: float) -> np.ndarray:
     return sig
 
 
+def benjamini_hochberg_cumulative(
+    p_values: np.ndarray,
+    prior_p_values: list[float] | None,
+    q: float,
+) -> tuple[np.ndarray, int, int]:
+    """BH по текущему прогону вместе со всеми прошлыми тестами цикла.
+
+    Возвращает (значимость текущих, число прошлых тестов, всего тестов).
+    Это не строгий online-FDR, но кумулятивная поправка вместо учёта только
+    внутри одного эксперимента.
+    """
+    prior = np.asarray(prior_p_values or [], dtype=float)
+    prior = prior[np.isfinite(prior)]
+    current = np.asarray(p_values, dtype=float)
+    combined = np.concatenate([prior, current]) if prior.size else current
+    sig = benjamini_hochberg(combined, q)
+    return sig[prior.size:], int(prior.size), int(combined.size)
+
+
 # --------------------------------------------------------------------------
 # Прогон (§33-34)
 # --------------------------------------------------------------------------
+
+def period_bounds() -> dict[str, tuple[datetime, datetime]]:
+    """Границы периодов с purge на стыках (конец каждого, кроме последнего)."""
+    rows = list(_R["sample_periods"])
+    out: dict[str, tuple[datetime, datetime]] = {}
+    for i, (name, start, end) in enumerate(rows):
+        end_dt = D_v2(end)
+        if i < len(rows) - 1:
+            end_dt -= _PURGE
+        out[name] = (D_v2(start), end_dt)
+    return out
+
 
 def split_periods(events: pl.DataFrame,
                   oos_end: str | None = None) -> dict[str, pl.DataFrame]:
     """Разбиение событий на discovery/validation/oos.
 
-    oos_end — фактическая граница данных (klines_max, ISO-строка, tz-наивная UTC).
-    Согласованный вариант 2: сдвигается ТОЛЬКО oos.end до min(oos_end, today),
-    но не ранее конфиг-границы (только расширение окна вперёд). Discovery и
-    validation периоды НЕ меняются (исторические окна фиксированы).
+    OOS заморожен: границы берутся только из config/research.toml.
+    `oos_end` оставлен для совместимости вызовов и игнорируется — расширение
+    holdout превращало его в ещё одну обучающую выборку.
     """
-    today = datetime.now(timezone.utc).replace(tzinfo=None)
     out: dict[str, pl.DataFrame] = {}
-    for name, start, end in _R["sample_periods"]:
-        end_dt = D_v2(end)
-        if name == "oos" and oos_end:
-            # только расширение вперёд, защита от сжатия при устаревших данных
-            end_dt = max(end_dt, min(D_v2(oos_end), today))
+    for name, (start_dt, end_dt) in period_bounds().items():
         out[name] = events.filter(
-            (pl.col("open_time") >= D_v2(start)) & (pl.col("open_time") < end_dt))
+            (pl.col("open_time") >= start_dt) & (pl.col("open_time") < end_dt))
     return out
 
 
@@ -177,10 +211,13 @@ def run_research(events: pl.DataFrame,
                  q: float | None = None,
                  cost_survival: float | None = None,
                  hypotheses: list[Hypothesis] | None = None,
-                 oos_end: str | None = None) -> dict:
+                 oos_end: str | None = None,
+                 prior_p_values: list[float] | None = None) -> dict:
     """Полный прогон: discovery sweep -> БХ -> validation -> oos -> результат.
 
-    oos_end: фактическая граница данных (klines_max) для OOS-окна (вариант 2).
+    prior_p_values: p-values всех прошлых тестов текущего цикла контроллера;
+    BH считается по ним вместе с текущим прогоном. OOS заморожен, oos_end
+    игнорируется.
     """
     q = q or _R["bh_q"]
     cost_survival = cost_survival or _R["survival_cost"]
@@ -198,7 +235,8 @@ def run_research(events: pl.DataFrame,
     df = pl.DataFrame(rows).sort("t_stat", descending=True)
 
     p_arr = np.nan_to_num(df["p_value"].to_numpy(), nan=1.0)
-    sig_bh = benjamini_hochberg(p_arr, q)
+    sig_bh, n_prior, n_total = benjamini_hochberg_cumulative(
+        p_arr, prior_p_values, q)
 
     mask = (sig_bh &
             (df["n"].to_numpy() >= _R["min_events"]) &
@@ -220,6 +258,8 @@ def run_research(events: pl.DataFrame,
         "q_bh": q, "cost_survival": cost_survival, "n_hypotheses": len(hypotheses),
         "n_events_total": events.height,
         "n_events": {k: v.height for k, v in periods.items()},
+        "n_prior_tests": n_prior, "n_tests_total": n_total,
+        "discovery_p_values": [float(x) for x in p_arr],
         "oos_end_actual": str(max(periods["oos"]["open_time"])) if periods["oos"].height else None,
         "discovery_results": df.to_dicts(),
         "candidates": candidates.select("hypothesis_id").to_series().to_list() if candidates.height else [],
