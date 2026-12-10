@@ -45,7 +45,15 @@ p=p.join(btc,on='b',how='left').with_columns([(pl.col('r60')-pl.col('br60')).ali
                                                (pl.col('r15')-pl.col('br60')).alias('resid15')])
 disp=p.group_by('b').agg(pl.col('r60').std().alias('disp'))
 p=p.join(disp,on='b',how='left')
-feats=['r15','r60','r240','r24','z60','pos60','vol','volreg','vr','dd','hour','resid15','resid60','br60','bvol','disp']
+# внешний режим: Crypto Fear & Greed (дневной, из data/external)
+import sys as _sys
+_sys.path.insert(0, R)
+from config.settings import FEAR_GREED_CSV
+fg=(pl.read_csv(FEAR_GREED_CSV).with_columns(pl.col('date').str.to_date())
+    .with_columns((pl.col('value')-pl.col('value').shift(1)).alias('fng_chg'))
+    .select(['date','value','fng_chg']).rename({'date':'d','value':'fng'}))
+p=p.with_columns(pl.col('date').str.to_date().alias('d')).join(fg,on='d',how='left')
+feats=['r15','r60','r240','r24','z60','pos60','vol','volreg','vr','dd','hour','resid15','resid60','br60','bvol','disp','fng','fng_chg']
 p=p.filter(pl.col('f60').is_finite())
 p=p.with_columns([pl.when(pl.col(f).is_infinite()).then(None).otherwise(pl.col(f)).cast(pl.Float32).alias(f) for f in feats])
 print('panel', p.height, 'features', len(feats))
@@ -82,7 +90,7 @@ for w,(a,b) in (('disc',D),('val',V),('oos',O)):
                       'ic':round(float(np.nanmean(ic)),4),'days':int(n)}
     print(w, {k:v for k,v in res.items() if k[1]==w})
 
-lines=["ML-модель (HistGB) на 16 признаках, purged walk-forward","",
+lines=[f"ML-модель (HistGB) на {len(feats)} признаках, purged walk-forward","",
        "Форвард 60 мин, net 20 б.п. (лонг топ-10%), 40 б.п. (лонг-шорт)",""]
 for tag in ('ML','Ridge'):
     for w in ('disc','val','oos'):
