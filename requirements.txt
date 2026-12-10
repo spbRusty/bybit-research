@@ -1,6 +1,7 @@
 polars>=1.44,<2
 numpy>=2.0
 scipy>=1.16
+scikit-learn>=1.5
 fastapi>=0.110
 uvicorn>=0.30
 pyarrow>=15
