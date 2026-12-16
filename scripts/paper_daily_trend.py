@@ -25,6 +25,8 @@ SYMBOLS = ("BTCUSDT", "ETHUSDT")
 SMA_WIN = 50
 VOL_TARGET = 0.35
 FEE_SIDE = 0.001  # 10 б.п. на сторону = 20 б.п. круг
+START_EQUITY = 100.0  # тестовый кошелёк под реальный капитал
+MAX_WEIGHT = 0.5  # максимум на символ, доля капитала
 URL = "https://api.bybit.com/v5/market/kline"
 
 
@@ -68,8 +70,8 @@ def main() -> int:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     st_path = STATE_DIR / "state.json"
     st = json.loads(st_path.read_text()) if st_path.exists() else {
-        "balance": 1000.0, "qty": {s: 0.0 for s in SYMBOLS},
-        "equity": 1000.0, "last_date": None, "entry": {}}
+        "balance": START_EQUITY, "qty": {s: 0.0 for s in SYMBOLS},
+        "equity": START_EQUITY, "last_date": None, "entry": {}}
     today = datetime.now(timezone.utc).date().isoformat()
     if st.get("last_date") == today:
         print("already ran today", today)
@@ -89,18 +91,26 @@ def main() -> int:
     turnover = 0.0
     events = []
     for s in SYMBOLS:
-        # банкролл: на символ не больше 50% капитала, размер по vol-target
-        target_val = equity * 0.5 * sigs[s]
+        # банкролл: на символ не больше MAX_WEIGHT капитала, размер по vol-target
+        cap_val = equity * MAX_WEIGHT
+        target_val = cap_val * sigs[s]
         f = inst[s]
-        min_val = max(f["min_notional"], f["min_qty"] * prices[s])
-        if target_val < min_val:
-            new_qty = 0.0
-        else:
-            qty = target_val / prices[s]
-            if f["qty_step"] > 0:
-                qty = math.floor(qty / f["qty_step"]) * f["qty_step"]
-            new_qty = qty if (qty >= f["min_qty"] - 1e-12
-                              and qty * prices[s] >= f["min_notional"]) else 0.0
+        step, min_q, min_n = f["qty_step"], f["min_qty"], f["min_notional"]
+        new_qty = 0.0
+        if sigs[s] > 0:
+            q = target_val / prices[s]
+            if step > 0:
+                q = math.floor(q / step) * step
+            if q < min_q:
+                # малый счёт: поднимаем до мин. лота, если влезает в лимит на символ
+                q_up = math.ceil(min_q / step) * step if step > 0 else min_q
+                if q_up * prices[s] <= cap_val + 1e-9:
+                    q = q_up
+            if (q >= min_q - 1e-12 and q * prices[s] >= min_n - 1e-9
+                    and q * prices[s] <= cap_val + 1e-9):
+                new_qty = round(q, 10)
+            else:
+                print(f"{s}: сигнал {sigs[s]:.2f}, но ${q * prices[s]:.2f} ниже минимума — пропуск")
         target_val = new_qty * prices[s]
         delta = target_val - pos_val[s]
         was_open = old_qty[s] > 0
