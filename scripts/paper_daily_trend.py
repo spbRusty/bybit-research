@@ -1,4 +1,4 @@
-"""Paper: дневной тренд BTC+ETH (SMA50, vol-target 35%, 20 б.п. круг).
+"""Paper: дневной тренд, корзина из 8 ликвидных перпов (SMA50, vol-target 35%, 20 б.п. круг).
 
 Запуск раз в сутки после закрытия дневной свечи (00:15 UTC). Сигнал считается
 по закрытым барам; ребаланс на close с издержками 10 б.п. на сторону.
@@ -21,12 +21,13 @@ from config.settings import DATA  # noqa: E402
 from src.notify import notify  # noqa: E402
 
 STATE_DIR = DATA / "paper_daily_trend"
-SYMBOLS = ("BTCUSDT", "ETHUSDT")
+SYMBOLS = ("SOLUSDT", "XRPUSDT", "NEARUSDT", "HYPEUSDT",
+           "XAUUSDT", "NVDAUSDT", "ZECUSDT", "SOXLUSDT")
+WEIGHT = 1.0 / len(SYMBOLS)  # равные веса; BTC/ETH не входят — мин. лот > $12.5
 SMA_WIN = 50
 VOL_TARGET = 0.35
 FEE_SIDE = 0.001  # 10 б.п. на сторону = 20 б.п. круг
 START_EQUITY = 100.0  # тестовый кошелёк под реальный капитал
-MAX_WEIGHT = 0.5  # максимум на символ, доля капитала
 URL = "https://api.bybit.com/v5/market/kline"
 
 
@@ -91,8 +92,8 @@ def main() -> int:
     turnover = 0.0
     events = []
     for s in SYMBOLS:
-        # банкролл: на символ не больше MAX_WEIGHT капитала, размер по vol-target
-        cap_val = equity * MAX_WEIGHT
+        # банкролл: равный вес корзины (1/8), размер по vol-target, без плеча
+        cap_val = equity * WEIGHT
         target_val = cap_val * sigs[s]
         f = inst[s]
         step, min_q, min_n = f["qty_step"], f["min_qty"], f["min_notional"]

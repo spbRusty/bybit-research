@@ -34,11 +34,11 @@ class TestPaperDailyTrend(unittest.TestCase):
             P.fetch_instruments = lambda sym: {"min_qty": 0.001, "qty_step": 0.001,
                                                "min_notional": 5.0}
             self.assertEqual(P.main(), 0)
-            self.assertEqual(len(sent), 2)  # BTC и ETH открыты
+            self.assertEqual(len(sent), len(P.SYMBOLS))  # все монеты корзины открыты
             self.assertTrue(all("ОТКРЫТ" in t for t, _ in sent))
             st = __import__("json").loads((Path(d) / "state.json").read_text())
-            self.assertGreater(st["qty"]["BTCUSDT"], 0)
-            self.assertIn("BTCUSDT", st["entry"])
+            self.assertGreater(st["qty"][P.SYMBOLS[0]], 0)
+            self.assertIn(P.SYMBOLS[0], st["entry"])
             # следующий день: резкое падение -> сигнал 0 (закрытие)
             st["last_date"] = None
             (Path(d) / "state.json").write_text(__import__("json").dumps(st))
@@ -47,7 +47,7 @@ class TestPaperDailyTrend(unittest.TestCase):
             self.assertEqual(P.main(), 0)
             self.assertTrue(sent and all("ЗАКРЫТ" in t for t, _ in sent))
             st = __import__("json").loads((Path(d) / "state.json").read_text())
-            self.assertEqual(st["qty"]["BTCUSDT"], 0.0)
+            self.assertEqual(st["qty"][P.SYMBOLS[0]], 0.0)
             self.assertEqual(st["entry"], {})
 
 
@@ -66,7 +66,7 @@ class TestMinLotSkip(unittest.TestCase):
             P.fetch_instruments = lambda sym: {"min_qty": 10.0, "qty_step": 0.001,
                                                "min_notional": 5.0}
             self.assertEqual(P.main(), 0)
-            self.assertEqual(len(sent), 2)
-            self.assertTrue(all("пропуск" in t.lower() or "пропуск" in t for t, _ in sent))
+            self.assertEqual(len(sent), len(P.SYMBOLS))
+            self.assertTrue(all("пропуск" in t for t, _ in sent))
             st = __import__("json").loads((Path(d) / "state.json").read_text())
-            self.assertEqual(st["qty"]["BTCUSDT"], 0.0)
+            self.assertEqual(st["qty"][P.SYMBOLS[0]], 0.0)
