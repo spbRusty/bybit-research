@@ -1,0 +1,9 @@
+[Unit]
+Description=Paper daily trend (BTC+ETH SMA50, vol-target, 20bp)
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/vlad/Документы/построение
+ExecStart=/home/vlad/Документы/построение/.venv/bin/python scripts/paper_daily_trend.py
+StandardOutput=append:/home/vlad/Документы/построение/logs/paper_daily_trend.log
+StandardError=append:/home/vlad/Документы/построение/logs/paper_daily_trend.log
