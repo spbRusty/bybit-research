@@ -53,3 +53,20 @@ class TestPaperDailyTrend(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestMinLotSkip(unittest.TestCase):
+    def test_signal_skipped_when_below_min_lot(self):
+        sent = []
+        with tempfile.TemporaryDirectory() as d:
+            P.STATE_DIR = Path(d)
+            P.notify = lambda title, msg, tags="": sent.append((title, msg))
+            P.fetch_daily = lambda sym: _series([100.0 + i for i in range(80)])
+            # огромный минимальный лот (10 BTC) — расчётный размер меньше
+            P.fetch_instruments = lambda sym: {"min_qty": 10.0, "qty_step": 0.001,
+                                               "min_notional": 5.0}
+            self.assertEqual(P.main(), 0)
+            self.assertEqual(len(sent), 2)
+            self.assertTrue(all("пропуск" in t.lower() or "пропуск" in t for t, _ in sent))
+            st = __import__("json").loads((Path(d) / "state.json").read_text())
+            self.assertEqual(st["qty"]["BTCUSDT"], 0.0)

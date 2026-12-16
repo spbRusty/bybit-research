@@ -97,25 +97,25 @@ def main() -> int:
         f = inst[s]
         step, min_q, min_n = f["qty_step"], f["min_qty"], f["min_notional"]
         new_qty = 0.0
+        skipped = None
         if sigs[s] > 0:
             q = target_val / prices[s]
             if step > 0:
                 q = math.floor(q / step) * step
-            if q < min_q:
-                # малый счёт: поднимаем до мин. лота, если влезает в лимит на символ
-                q_up = math.ceil(min_q / step) * step if step > 0 else min_q
-                if q_up * prices[s] <= cap_val + 1e-9:
-                    q = q_up
             if (q >= min_q - 1e-12 and q * prices[s] >= min_n - 1e-9
                     and q * prices[s] <= cap_val + 1e-9):
                 new_qty = round(q, 10)
             else:
-                print(f"{s}: сигнал {sigs[s]:.2f}, но ${q * prices[s]:.2f} ниже минимума — пропуск")
+                # мин. лот больше расчётного размера — риск-менеджмент важнее,
+                # позицию не открываем (округление вверх завысило бы риск)
+                skipped = (target_val, min_q * prices[s])
+                print(f"{s}: сигнал {sigs[s]:.2f}, расчёт ${target_val:.2f} < "
+                      f"мин. лота ${min_q * prices[s]:.2f} — пропуск")
         target_val = new_qty * prices[s]
         delta = target_val - pos_val[s]
         was_open = old_qty[s] > 0
         now_open = new_qty > 0
-        if abs(delta) < 1e-9 and was_open == now_open:
+        if abs(delta) < 1e-9 and was_open == now_open and not skipped:
             continue
         fee = abs(delta) * FEE_SIDE
         st["balance"] -= delta + fee
@@ -127,6 +127,8 @@ def main() -> int:
         if not was_open and now_open:
             entry[s] = {"price": prices[s], "date": today, "usd": round(target_val, 2)}
             events.append(("OPEN", s, target_val, fee, None))
+        elif skipped and not was_open:
+            events.append(("SKIP", s, skipped[0], 0.0, skipped[1]))
         elif was_open and not now_open:
             e = entry.pop(s, None)
             pnl_pct = (prices[s] / e["price"] - 1) * 100 if e and e.get("price") else None
@@ -143,6 +145,13 @@ def main() -> int:
                             "sigs": {s: round(sigs[s], 3) for s in SYMBOLS}}) + "\n")
     # ntfy на каждое открытие/закрытие позиции
     for kind, s, val, fee, extra in events:
+        if kind == "SKIP":
+            title = f"Paper дневной тренд: сигнал {s}, но пропуск"
+            msg = (f"Сигнал close > SMA50 есть, но расчётный размер ${val:.2f} "
+                   f"меньше мин. лота ${extra:.2f}.\n"
+                   f"Риск не нарушаем — позиция не открыта.\nКапитал: ${equity_new:.2f}")
+            notify(title, msg, tags="warning")
+            continue
         if kind == "OPEN":
             title = f"Paper дневной тренд: ОТКРЫТ {s}"
             msg = (f"Лонг {s} по {prices[s]:.4g}\n"
