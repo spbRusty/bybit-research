@@ -31,6 +31,8 @@ class TestPaperDailyTrend(unittest.TestCase):
             P.notify = lambda title, msg, tags="": sent.append((title, msg))
             # тренд вверх: цены растут 80 дней -> сигнал > 0 (открытие)
             P.fetch_daily = lambda sym: _series([100.0 + i for i in range(80)])
+            P.fetch_instruments = lambda sym: {"min_qty": 0.001, "qty_step": 0.001,
+                                               "min_notional": 5.0}
             self.assertEqual(P.main(), 0)
             self.assertEqual(len(sent), 2)  # BTC и ETH открыты
             self.assertTrue(all("ОТКРЫТ" in t for t, _ in sent))

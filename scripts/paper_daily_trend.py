@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,6 +42,17 @@ def fetch_daily(sym: str, limit: int = 200) -> pl.DataFrame:
     return d.filter(pl.col("t") < today)
 
 
+def fetch_instruments(sym: str) -> dict:
+    """Минимальный лот/шаг/минимальный номинал инструмента (Bybit linear)."""
+    r = httpx.get("https://api.bybit.com/v5/market/instruments-info",
+                  params={"category": "linear", "symbol": sym}, timeout=15)
+    it = r.json()["result"]["list"][0]
+    lot = it["lotSizeFilter"]
+    return {"min_qty": float(lot["minOrderQty"]),
+            "qty_step": float(lot["qtyStep"]),
+            "min_notional": float(lot.get("minNotionalValue", 5.0))}
+
+
 def target_pos(px: np.ndarray) -> float:
     if len(px) < SMA_WIN + 1:
         return 0.0
@@ -62,12 +74,13 @@ def main() -> int:
     if st.get("last_date") == today:
         print("already ran today", today)
         return 0
-    prices, sigs = {}, {}
+    prices, sigs, inst = {}, {}, {}
     for s in SYMBOLS:
         d = fetch_daily(s)
         px = d["close"].to_numpy()
         prices[s] = float(px[-1])
         sigs[s] = target_pos(px)
+        inst[s] = fetch_instruments(s)
         last_t = str(d["t"][-1])
     pos_val = {s: st["qty"][s] * prices[s] for s in SYMBOLS}
     equity = st["balance"] + sum(pos_val.values())
@@ -76,9 +89,20 @@ def main() -> int:
     turnover = 0.0
     events = []
     for s in SYMBOLS:
+        # банкролл: на символ не больше 50% капитала, размер по vol-target
         target_val = equity * 0.5 * sigs[s]
+        f = inst[s]
+        min_val = max(f["min_notional"], f["min_qty"] * prices[s])
+        if target_val < min_val:
+            new_qty = 0.0
+        else:
+            qty = target_val / prices[s]
+            if f["qty_step"] > 0:
+                qty = math.floor(qty / f["qty_step"]) * f["qty_step"]
+            new_qty = qty if (qty >= f["min_qty"] - 1e-12
+                              and qty * prices[s] >= f["min_notional"]) else 0.0
+        target_val = new_qty * prices[s]
         delta = target_val - pos_val[s]
-        new_qty = (target_val / prices[s]) if target_val > 0 else 0.0
         was_open = old_qty[s] > 0
         now_open = new_qty > 0
         if abs(delta) < 1e-9 and was_open == now_open:
@@ -114,6 +138,7 @@ def main() -> int:
             msg = (f"Лонг {s} по {prices[s]:.4g}\n"
                    f"Объём: ${val:.0f} · комиссия ${fee:.2f} (10 б.п.)\n"
                    f"Сигнал: close > SMA50, vol-target {sigs[s] * 100:.0f}%\n"
+                   f"Мин. лот: {inst[s]['min_qty']:g} / номинал ${inst[s]['min_notional']:g}\n"
                    f"Капитал: ${equity_new:.2f}")
         else:
             pnl_pct, pnl_usd, e = extra
