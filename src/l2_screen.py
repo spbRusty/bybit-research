@@ -278,6 +278,12 @@ def _notify_report(verdict: str, *, coverage: str = "", screening: str = "",
     _notify(verdict, body)
 
 
+def _acceptance_due(last_verdict: str | None) -> bool:
+    """Пора считать приёмку: OOS закрыт, а сохранённый вердикт ещё PENDING_DATA."""
+    return (last_verdict == "PENDING_DATA"
+            and datetime.now(tz=timezone.utc) >= ACCEPTANCE_DATE)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="L2 orderbook-feature hypothesis screen")
     ap.add_argument("--events",
@@ -317,8 +323,15 @@ def main(argv: list[str] | None = None) -> int:
                  key=lambda p: p.stat().st_mtime, default=None)
     if latest is not None and not args.force:
         if max(p.stat().st_mtime for p in store_files) <= latest.stat().st_mtime:
-            logger.info("no new l2_events since %s — skip", latest.name)
-            return 0
+            try:
+                last_verdict = json.loads(latest.read_text()).get("verdict")
+            except (OSError, ValueError):
+                last_verdict = None
+            # Приёмка зависит от календаря, а не от новых событий: после закрытия
+            # OOS новых событий уже не бывает, но вердикт всё ещё нужно посчитать.
+            if not _acceptance_due(last_verdict):
+                logger.info("no new l2_events since %s — skip", latest.name)
+                return 0
 
     cost = float(GATES["survival_cost"])
     q_bh = float(GATES["bh_q"])

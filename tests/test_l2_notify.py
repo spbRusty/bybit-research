@@ -26,3 +26,17 @@ class TestNotifyReport(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAcceptanceDue(unittest.TestCase):
+    def test_pending_after_acceptance_date_is_due(self):
+        with patch.object(L, "ACCEPTANCE_DATE",
+                          __import__("datetime").datetime(2020, 1, 1,
+                                                          tzinfo=__import__("datetime").timezone.utc)):
+            self.assertTrue(L._acceptance_due("PENDING_DATA"))
+
+    def test_final_verdict_is_not_recomputed(self):
+        with patch.object(L, "ACCEPTANCE_DATE",
+                          __import__("datetime").datetime(2020, 1, 1,
+                                                          tzinfo=__import__("datetime").timezone.utc)):
+            self.assertFalse(L._acceptance_due("NO_CANDIDATE"))
