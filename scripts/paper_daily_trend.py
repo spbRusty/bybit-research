@@ -17,6 +17,7 @@ import polars as pl
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from config.settings import DATA  # noqa: E402
+from src.notify import notify  # noqa: E402
 
 STATE_DIR = DATA / "paper_daily_trend"
 SYMBOLS = ("BTCUSDT", "ETHUSDT")
@@ -56,7 +57,7 @@ def main() -> int:
     st_path = STATE_DIR / "state.json"
     st = json.loads(st_path.read_text()) if st_path.exists() else {
         "balance": 1000.0, "qty": {s: 0.0 for s in SYMBOLS},
-        "equity": 1000.0, "last_date": None}
+        "equity": 1000.0, "last_date": None, "entry": {}}
     today = datetime.now(timezone.utc).date().isoformat()
     if st.get("last_date") == today:
         print("already ran today", today)
@@ -68,33 +69,62 @@ def main() -> int:
         prices[s] = float(px[-1])
         sigs[s] = target_pos(px)
         last_t = str(d["t"][-1])
-    # текущая стоимость позиций
     pos_val = {s: st["qty"][s] * prices[s] for s in SYMBOLS}
     equity = st["balance"] + sum(pos_val.values())
-    # целевые веса: 50% капитала на символ * сигнал
+    old_qty = dict(st["qty"])
+    entry = dict(st.get("entry") or {})
     turnover = 0.0
+    events = []
     for s in SYMBOLS:
         target_val = equity * 0.5 * sigs[s]
         delta = target_val - pos_val[s]
-        if abs(delta) < 1e-9:
+        new_qty = (target_val / prices[s]) if target_val > 0 else 0.0
+        was_open = old_qty[s] > 0
+        now_open = new_qty > 0
+        if abs(delta) < 1e-9 and was_open == now_open:
             continue
         fee = abs(delta) * FEE_SIDE
-        new_qty = target_val / prices[s]
         st["balance"] -= delta + fee
         st["qty"][s] = new_qty
         turnover += abs(delta)
         with open(STATE_DIR / "trades.jsonl", "a") as f:
             f.write(json.dumps({"date": today, "symbol": s, "delta_usd": round(delta, 2),
                                 "price": prices[s], "fee": round(fee, 2)}) + "\n")
-    # переоценка
+        if not was_open and now_open:
+            entry[s] = {"price": prices[s], "date": today, "usd": round(target_val, 2)}
+            events.append(("OPEN", s, target_val, fee, None))
+        elif was_open and not now_open:
+            e = entry.pop(s, None)
+            pnl_pct = (prices[s] / e["price"] - 1) * 100 if e and e.get("price") else None
+            pnl_usd = ((prices[s] / e["price"] - 1) * e.get("usd", 0)
+                       if e and e.get("price") else None)
+            events.append(("CLOSE", s, 0.0, fee, (pnl_pct, pnl_usd, e)))
     equity_new = st["balance"] + sum(st["qty"][s] * prices[s] for s in SYMBOLS)
     st["equity"] = round(equity_new, 2)
+    st["entry"] = entry
     st["last_date"] = today
     st_path.write_text(json.dumps(st, indent=1))
     with open(STATE_DIR / "equity.jsonl", "a") as f:
         f.write(json.dumps({"date": today, "equity": round(equity_new, 2),
                             "sigs": {s: round(sigs[s], 3) for s in SYMBOLS}}) + "\n")
-    print(f"{today}: equity={equity_new:.2f} sigs={sigs} turnover={turnover:.1f}$ last_bar={last_t}")
+    # ntfy на каждое открытие/закрытие позиции
+    for kind, s, val, fee, extra in events:
+        if kind == "OPEN":
+            title = f"Paper дневной тренд: ОТКРЫТ {s}"
+            msg = (f"Лонг {s} по {prices[s]:.4g}\n"
+                   f"Объём: ${val:.0f} · комиссия ${fee:.2f} (10 б.п.)\n"
+                   f"Сигнал: close > SMA50, vol-target {sigs[s] * 100:.0f}%\n"
+                   f"Капитал: ${equity_new:.2f}")
+        else:
+            pnl_pct, pnl_usd, e = extra
+            pnl_txt = (f"PnL: {pnl_pct:+.2f}% (${pnl_usd:+.2f}) с {e['date']}"
+                       if pnl_pct is not None else "PnL: n/a")
+            title = f"Paper дневной тренд: ЗАКРЫТ {s}"
+            msg = (f"Позиция {s} закрыта по {prices[s]:.4g}\n{pnl_txt}\n"
+                   f"Комиссия ${fee:.2f}\nКапитал: ${equity_new:.2f}")
+        notify(title, msg, tags="chart_with_upwards_trend")
+    print(f"{today}: equity={equity_new:.2f} sigs={sigs} turnover={turnover:.1f}$ "
+          f"last_bar={last_t} events={[e[0] + ':' + e[1] for e in events]}")
     return 0
 
 
