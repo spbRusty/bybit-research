@@ -1,5 +1,5 @@
 [Unit]
-Description=Paper daily trend (basket 8, SMA50, vol-target, 20bp)
+Description=Paper daily trend (basket 8, Donchian 20/10, vol-target, 20bp)
 
 [Service]
 Type=oneshot

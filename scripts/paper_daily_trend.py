@@ -1,4 +1,4 @@
-"""Paper: дневной тренд, корзина из 8 ликвидных перпов (SMA50, vol-target 35%, 20 б.п. круг).
+"""Paper: дневной тренд, корзина из 8 ликвидных перпов (Donchian 20/10, vol-target 35%, 20 б.п. круг).
 
 Запуск раз в сутки после закрытия дневной свечи (00:15 UTC). Сигнал считается
 по закрытым барам; ребаланс на close с издержками 10 б.п. на сторону.
@@ -24,10 +24,11 @@ STATE_DIR = DATA / "paper_daily_trend"
 SYMBOLS = ("SOLUSDT", "XRPUSDT", "NEARUSDT", "HYPEUSDT",
            "XAUUSDT", "NVDAUSDT", "ZECUSDT", "SOXLUSDT")
 WEIGHT = 1.0 / len(SYMBOLS)  # равные веса; BTC/ETH не входят — мин. лот > $12.5
-SMA_WIN = 50
+DON_ENTRY = 20  # вход: close > макс(close) за предыдущие 20 дней
+DON_EXIT = 10   # выход: close < мин(close) за предыдущие 10 дней
 VOL_TARGET = 0.35
 FEE_SIDE = 0.001  # 10 б.п. на сторону = 20 б.п. круг
-START_EQUITY = 100.0  # тестовый кошелёк под реальный капитал
+START_EQUITY = 500.0  # тестовый кошелёк, без плеча
 URL = "https://api.bybit.com/v5/market/kline"
 
 
@@ -56,15 +57,24 @@ def fetch_instruments(sym: str) -> dict:
             "min_notional": float(lot.get("minNotionalValue", 5.0))}
 
 
-def target_pos(px: np.ndarray) -> float:
-    if len(px) < SMA_WIN + 1:
-        return 0.0
-    sma = px[-SMA_WIN:].mean()
-    vol = np.diff(px[-31:]) / px[-31:-1]
-    ann = vol.std() * np.sqrt(365)
-    if px[-1] <= sma:
-        return 0.0
-    return float(min(1.0, VOL_TARGET / max(ann, 0.05)))
+def donchian_signal(px: np.ndarray, was_on: bool) -> tuple[bool, float]:
+    """Donchian 20/10: вход на 20-дн максимуме, выход на 10-дн минимуме.
+
+    Возвращает (позиция_вкл, размер_доли) где размер = vol-target 35%.
+    """
+    n = len(px)
+    if n < max(DON_ENTRY, DON_EXIT) + 31:
+        return False, 0.0
+    close = float(px[-1])
+    if was_on:
+        on = close >= float(px[-(DON_EXIT + 1):-1].min())
+    else:
+        on = close > float(px[-(DON_ENTRY + 1):-1].max())
+    if not on:
+        return False, 0.0
+    r = np.diff(px[-31:]) / px[-31:-1]
+    ann = r.std() * np.sqrt(365)
+    return True, float(min(1.0, VOL_TARGET / max(ann, 0.05)))
 
 
 def main() -> int:
@@ -72,19 +82,24 @@ def main() -> int:
     st_path = STATE_DIR / "state.json"
     st = json.loads(st_path.read_text()) if st_path.exists() else {
         "balance": START_EQUITY, "qty": {s: 0.0 for s in SYMBOLS},
-        "equity": START_EQUITY, "last_date": None, "entry": {}}
+        "equity": START_EQUITY, "last_date": None, "entry": {}, "on": {}}
     today = datetime.now(timezone.utc).date().isoformat()
     if st.get("last_date") == today:
         print("already ran today", today)
         return 0
     prices, sigs, inst = {}, {}, {}
+    on_prev = st.get("on") or {}
+    on_new = {}
     for s in SYMBOLS:
         d = fetch_daily(s)
         px = d["close"].to_numpy()
         prices[s] = float(px[-1])
-        sigs[s] = target_pos(px)
+        on_s, pos_s = donchian_signal(px, bool(on_prev.get(s, False)))
+        sigs[s] = pos_s
+        on_new[s] = on_s
         inst[s] = fetch_instruments(s)
         last_t = str(d["t"][-1])
+    st["on"] = on_new
     pos_val = {s: st["qty"][s] * prices[s] for s in SYMBOLS}
     equity = st["balance"] + sum(pos_val.values())
     old_qty = dict(st["qty"])
@@ -148,7 +163,7 @@ def main() -> int:
     for kind, s, val, fee, extra in events:
         if kind == "SKIP":
             title = f"Paper дневной тренд: сигнал {s}, но пропуск"
-            msg = (f"Сигнал close > SMA50 есть, но расчётный размер ${val:.2f} "
+            msg = (f"Сигнал Donchian 20/10 есть, но расчётный размер ${val:.2f} "
                    f"меньше мин. лота ${extra:.2f}.\n"
                    f"Риск не нарушаем — позиция не открыта.\nКапитал: ${equity_new:.2f}")
             notify(title, msg, tags="warning")
@@ -157,7 +172,7 @@ def main() -> int:
             title = f"Paper дневной тренд: ОТКРЫТ {s}"
             msg = (f"Лонг {s} по {prices[s]:.4g}\n"
                    f"Объём: ${val:.0f} · комиссия ${fee:.2f} (10 б.п.)\n"
-                   f"Сигнал: close > SMA50, vol-target {sigs[s] * 100:.0f}%\n"
+                   f"Сигнал: Donchian 20/10, vol-target {sigs[s] * 100:.0f}%\n"
                    f"Мин. лот: {inst[s]['min_qty']:g} / номинал ${inst[s]['min_notional']:g}\n"
                    f"Капитал: ${equity_new:.2f}")
         else:

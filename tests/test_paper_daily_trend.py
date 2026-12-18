@@ -43,7 +43,7 @@ class TestPaperDailyTrend(unittest.TestCase):
             st["last_date"] = None
             (Path(d) / "state.json").write_text(__import__("json").dumps(st))
             sent.clear()
-            P.fetch_daily = lambda sym: _series([100.0 + i for i in range(39)] + [80.0] * 41)
+            P.fetch_daily = lambda sym: _series([100.0 + i for i in range(79)] + [80.0])
             self.assertEqual(P.main(), 0)
             self.assertTrue(sent and all("ЗАКРЫТ" in t for t, _ in sent))
             st = __import__("json").loads((Path(d) / "state.json").read_text())
