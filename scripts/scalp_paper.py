@@ -24,7 +24,8 @@ STATE_DIR = DATA / "paper" / "scalp_shadow"
 STATE_FILE = STATE_DIR / "state.json"
 TRADES_FILE = STATE_DIR / "trades.jsonl"
 COOLDOWN_SEC = int(SC.CFG["costs"]["cooldown_sec"])
-SIZE_USD = 20.0      # 2% от $1000 бумажного счёта
+START_BALANCE = 500.0   # реалистичный капитал
+SIZE_USD = 10.0      # 2% от $500 на сделку
 TRADE_LOG_KEEP = 500
 
 
@@ -55,7 +56,7 @@ def load_candidate() -> tuple[dict | None, str | None]:
 def main() -> int:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     st = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {
-        "balance": 1000.0, "trade_count": 0, "win_count": 0, "pnl": 0.0,
+        "balance": START_BALANCE, "trade_count": 0, "win_count": 0, "pnl": 0.0,
         "processed_until": 0, "last_ts": {}, "trades": [], "candidate": None}
     cand, src_file = load_candidate()
     if cand is None:
