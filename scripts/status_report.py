@@ -28,6 +28,11 @@ def main() -> int:
     except (OSError, ValueError):
         pass
     pos = [s for s, q in (st.get("qty") or {}).items() if q and q > 0]
+    sc = {}
+    try:
+        sc = json.loads((ROOT / "data/paper/scalp_shadow/state.json").read_text())
+    except (OSError, ValueError):
+        pass
     lines = [
         f"Сервисы: {act}/{len(svc)} активны",
         f"L2-вердикт: {res.get('verdict', '?')} · покрытие "
@@ -37,6 +42,10 @@ def main() -> int:
         f"({paper.get('trade_count', 0)} сделок, ${paper.get('balance', 0):.0f})",
         f"Дневной тренд paper: ${st.get('equity', 1000):.2f} · "
         f"позиции: {', '.join(pos) if pos else 'вне рынка'}",
+        (f"Скальп shadow: ${sc.get('balance', 0):.2f} · сделок {sc.get('trade_count', 0)} "
+         f"· win {sc.get('win_count', 0)}"
+         + (f" · {sc['candidate']['model']} {sc['candidate']['side']} {sc['candidate']['horizon_sec']}s"
+            if sc.get("candidate") else "") if sc else "Скальп shadow: нет данных"),
         "Следующий сигнал: 03:15 МСК",
     ]
     now = datetime.now().strftime("%d.%m %H:%M")
