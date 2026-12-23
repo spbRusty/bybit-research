@@ -151,9 +151,19 @@ def build_hypothesis_specs(mode: str, parameters: dict) -> list | None:
     if mode == "BASELINE":
         return None
     if mode == "FAMILY_SWITCH":
-        if parameters.get("family") == "mr":
+        fam = parameters.get("family")
+        if fam == "mr":
             return mr_hypotheses(parameters.get("thresholds", []),
                                  parameters.get("horizons", [5, 10, 30]))
+        # Явные наборы вместо None: иначе контроллер трижды подряд запускал
+        # штатную генерацию (baseline+generator+ob) как один и тот же эксперимент.
+        if fam == "baseline":
+            from src import research as _r
+            return list(_r.HYPOTHESES)
+        if fam == "generator":
+            return _static_generator_hypotheses(parameters.get("horizons", [5, 10, 30]))
+        if fam == "ob":
+            return _static_ob_hypotheses()
         return None
 
     from src.research import Hypothesis
@@ -185,3 +195,60 @@ def build_hypothesis_specs(mode: str, parameters: dict) -> list | None:
             horizon_min=h,
         ))
     return hyps
+
+# Явные пороги для режима FAMILY_SWITCH (без обращения к данным/событиям).
+_GEN_STATIC_THR = {
+    "relative_volume_60": ("gt", 2.0), "relative_range": ("gt", 2.0),
+    "volume_zscore": ("gt", 2.0), "dist_rolling_high_60": ("gt", 0.0),
+    "dist_rolling_low_60": ("lt", 0.0), "breakout_20": ("gt", 0.5),
+    "roc_20": ("gt", 0.0), "rsi_14": ("gt", 70.0),
+    "corr_btc_60": ("gt", 0.3), "btc_trend_regime": ("gt", 0.0),
+}
+_OB_STATIC_THR = {
+    ("ob_spread_bps", "gt"): 5.0, ("ob_spread_bps", "lt"): 1.0,
+    ("ob_imbalance_1", "gt"): 0.5, ("ob_imbalance_1", "lt"): -0.5,
+    ("ob_imbalance_5", "gt"): 0.4, ("ob_imbalance_5", "lt"): -0.4,
+    ("ob_imbalance_10", "gt"): 0.3, ("ob_imbalance_10", "lt"): -0.3,
+    ("ob_top1_share", "gt"): 0.65, ("ob_top1_share", "lt"): 0.35,
+    ("ob_depth_change_5_1", "gt"): 0.0, ("ob_depth_change_5_1", "lt"): 0.0,
+    ("ob_depth_change_10_1", "gt"): 0.0, ("ob_depth_change_10_1", "lt"): 0.0,
+    ("ob_spread_change_1", "gt"): 0.0, ("ob_spread_change_1", "lt"): 0.0,
+}
+
+
+def _static_generator_hypotheses(horizons: list[int]) -> list:
+    from src.hypothesis_generator import default_rules
+    from src.research import Hypothesis
+
+    out = []
+    for rule in default_rules():
+        if rule.feature_id not in _GEN_STATIC_THR:
+            continue  # пороги этих признаков вычисляются по данным discovery
+        op, thr = _GEN_STATIC_THR[rule.feature_id]
+        if op != rule.operator:
+            thr = 30.0  # rsi_14 lt
+        cond = f"pl.col('{rule.feature_id}') {'>' if op == 'gt' else '<'} {thr:.6g}"
+        for h in (rule.horizons or tuple(horizons)):
+            out.append(Hypothesis(
+                hypothesis_id=f"HG_{rule.feature_id}_{op}_{rule.entry_side}_{h}",
+                description=f"FAMILY_SWITCH generator: {cond} -> {rule.entry_side} @ {h}m",
+                condition=cond, entry_side=rule.entry_side, horizon_min=int(h)))
+    return out
+
+
+def _static_ob_hypotheses() -> list:
+    from src.hypothesis_generator import ob_rules
+    from src.research import Hypothesis
+
+    out = []
+    for rule in ob_rules():
+        thr = _OB_STATIC_THR.get((rule.feature_id, rule.operator))
+        if thr is None:
+            continue
+        cond = f"pl.col('{rule.feature_id}') {'>' if rule.operator == 'gt' else '<'} {thr:.6g}"
+        for h in (rule.horizons or (5, 10)):
+            out.append(Hypothesis(
+                hypothesis_id=f"OB_{rule.feature_id}_{rule.operator}_{rule.entry_side}_{h}",
+                description=f"FAMILY_SWITCH ob: {cond} -> {rule.entry_side} @ {h}m",
+                condition=cond, entry_side=rule.entry_side, horizon_min=int(h)))
+    return out

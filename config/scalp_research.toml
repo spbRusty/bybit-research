@@ -1,0 +1,38 @@
+# Event-driven scalping research (30s-5m): trades + liquidation + orderbook + futures.
+# Pre-registered grid / costs / gates; thresholds and quantiles are computed ONLY
+# on discovery in src/scalp_screen.py.
+
+[grid]
+grid_sec = 5
+max_ob_lag_sec = 5
+entry_latency_ms = 250
+maker_fill_wait_sec = 15
+futures_max_lag_sec = 120
+
+[horizons]
+sec = [30, 60, 180, 300]
+
+[costs]
+taker_fee_round_trip = 0.0011      # 11 bp + spread from real bid/ask
+maker_fee_round_trip = 0.0004      # 4 bp maker/maker
+maker_taker_fee_round_trip = 0.00075  # 7.5 bp maker entry / taker exit
+cooldown_sec = 300
+
+[trigger]
+tr_rel_vol_30s = 2.5
+abs_tr_cvd_30s = 0.6
+abs_tr_ret_30s_bps = 10.0
+
+[gates]
+bh_q = 0.05
+min_events = 100
+min_unique_symbols = 5
+min_t_stat = 2.0
+stability_pos_share = 0.6
+max_symbol_concentration = 0.5
+
+[periods]
+# chronological split (60/20/20 по датам) + purge 10 минут, см. scalp_screen.py
+discovery_share = 0.6
+validation_share = 0.2
+purge_minutes = 10

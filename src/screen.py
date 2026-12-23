@@ -128,7 +128,27 @@ def cond_of(feat: str, op: str, thr: float) -> str:
     return f"pl.col('{feat}') {'>' if op == 'gt' else '<'} {thr!r}"
 
 
-def cheap_stats(df: pl.DataFrame, hyp: R.Hypothesis, cost: float) -> dict:
+def cooldown_filter(sub: pl.DataFrame, cooldown_sec: float) -> pl.DataFrame:
+    """Greedy дедупликация: не чаще одного события на символ за cooldown_sec."""
+    if cooldown_sec is None or cooldown_sec <= 0 or sub.height == 0:
+        return sub
+    sub = sub.sort(["symbol", "open_time"])
+    ts = sub["open_time"].dt.epoch("ms").to_numpy()
+    sym = sub["symbol"].to_numpy()
+    keep = np.zeros(len(ts), dtype=bool)
+    cd = float(cooldown_sec) * 1000.0
+    last_ts = None
+    last_sym = None
+    for i, (sy, t) in enumerate(zip(sym, ts)):
+        if sy != last_sym or t - last_ts >= cd:
+            keep[i] = True
+            last_ts = t
+            last_sym = sy
+    return sub.filter(pl.Series(keep))
+
+
+def cheap_stats(df: pl.DataFrame, hyp: R.Hypothesis, cost: float,
+                cooldown_sec: float | None = None) -> dict:
     """n / t / mean_net + диверсия символов и месяцев БЕЗ бутстрепов.
 
     Предфильтр перед test_hypothesis: внутри него block-bootstrap на
@@ -144,6 +164,7 @@ def cheap_stats(df: pl.DataFrame, hyp: R.Hypothesis, cost: float) -> dict:
     # отбрасываться: иначе mean/t становятся NaN и гипотеза молча выпадает.
     sub = df.filter(cond).filter(
         pl.col(hyp.target_column).is_finite() & pl.col("entry_price").is_finite())
+    sub = cooldown_filter(sub, cooldown_sec) if cooldown_sec else sub
     n = sub.height
     if n == 0:
         return {"n": 0}

@@ -195,7 +195,10 @@ def run_pipeline(limit: int | None = None, category: str | None = None,
         df = features_mod.add_features(df, btc, eth,
                                        market_symbol=row["symbol"],
                                        breadth=breadth)
-        gk = vol_mod.rolling_gk(df, 30).select(["date", "vol_gk_30d"])
+        # shift(1): на дне d доступна только волатильность по закрытый день d-1
+        gk = (vol_mod.rolling_gk(df, 30).sort("date")
+              .with_columns(pl.col("vol_gk_30d").shift(1).alias("vol_gk_30d"))
+              .select(["date", "vol_gk_30d"]))
         df = df.join(gk, left_on=pl.col("open_time").dt.date(),
                      right_on="date", how="left")
         ev = events_mod.build_events(df, row["symbol"], row["category"])

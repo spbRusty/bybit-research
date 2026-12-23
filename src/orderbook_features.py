@@ -126,8 +126,59 @@ def compute_snapshot_features(df: pl.DataFrame) -> pl.DataFrame:
         pass3.append(_vwap_ask_expr(n))
     pass3.append(_top1_share_expr())
     pass3.append(_top5_share_expr())
+    bid1, ask1 = pl.col("bid_sz_1"), pl.col("ask_sz_1")
+    num = pl.col("best_bid") * ask1 + pl.col("best_ask") * bid1
+    den = bid1 + ask1
+    pass3.append(
+        pl.when((den > 0) & (pl.col("mid_price") > 0))
+        .then((num / den - pl.col("mid_price")) / pl.col("mid_price") * 10000.0)
+        .otherwise(None).alias("ob_microprice_bps"))
+    for n in DEPTH_LEVELS:
+        cols = ([pl.col(f"bid_px_{i}") * pl.col(f"bid_sz_{i}") for i in range(1, n + 1)]
+                + [pl.col(f"ask_px_{i}") * pl.col(f"ask_sz_{i}") for i in range(1, n + 1)])
+        pass3.append(pl.sum_horizontal(cols).alias(f"ob_depth_usd_{n}"))
+    df = df.with_columns(pass3)
+    # отдельный шаг: ratios ссылаются на только что посчитанные ob_depth_usd_*
+    d1, d5, d10 = pl.col("ob_depth_usd_1"), pl.col("ob_depth_usd_5"), pl.col("ob_depth_usd_10")
+    return df.with_columns([
+        pl.when(d5 > 0).then(d1 / d5).otherwise(None).alias("ob_depth_ratio_1_5"),
+        pl.when(d10 > 0).then(d1 / d10).otherwise(None).alias("ob_depth_ratio_1_10"),
+    ])
 
-    return df.with_columns(pass3)
+
+def resample_orderbook(df: pl.DataFrame, freq_ms: int = 1000) -> pl.DataFrame:
+    """Привести стакан к равномерной временной сетке freq_ms (last snapshot в бакете,
+    пропущенные бакеты — forward-fill). Нужно, чтобы change/volatility считались
+    по времени, а не по числу тиков (у разных монет разная частота обновлений)."""
+    if df.height == 0 or freq_ms <= 0:
+        return df
+    if "timestamp_ms" not in df.columns:
+        return df
+    cols = df.columns
+    key = "_grid"
+    g = df.sort("timestamp_ms").with_columns(
+        (pl.col("timestamp_ms") // freq_ms * freq_ms).alias(key))
+    g = g.group_by(key).last().sort(key)
+    if g.height == 0:
+        return df
+    start = int(g[key][0]); end = int(g[key][-1])
+    grid = pl.DataFrame({key: list(range(start, end + freq_ms, freq_ms))}, schema={key: pl.Int64})
+    out = grid.join(g, on=key, how="left")
+    fill_cols = [c for c in cols if c in out.columns]
+    out = out.with_columns([pl.col(c).forward_fill() for c in fill_cols])
+    out = out.with_columns(pl.col(key).alias("timestamp_ms"))
+    return out.select(cols)
+
+
+def compute_time_features(df: pl.DataFrame, freq_ms: int = 1000) -> pl.DataFrame:
+    """Фичи change/volatility на равномерной сетке freq_ms (секундной/5-секундной)."""
+    if df.height == 0:
+        return df
+    grid = resample_orderbook(df, freq_ms)
+    out = compute_snapshot_features(grid)
+    out = compute_change_features(out)
+    out = compute_volatility_features(out)
+    return out
 
 
 def compute_change_features(df: pl.DataFrame) -> pl.DataFrame:
@@ -177,13 +228,16 @@ def compute_volatility_features(df: pl.DataFrame) -> pl.DataFrame:
     return df.with_columns(exprs)
 
 
-def compute_all_features(df: pl.DataFrame) -> pl.DataFrame:
+def compute_all_features(df: pl.DataFrame, grid_ms: int | None = None) -> pl.DataFrame:
     if df.height == 0:
         return df
 
-    result = compute_snapshot_features(df)
-    result = compute_change_features(result)
-    result = compute_volatility_features(result)
+    if grid_ms is not None:
+        result = compute_time_features(df, grid_ms)
+    else:
+        result = compute_snapshot_features(df)
+        result = compute_change_features(result)
+        result = compute_volatility_features(result)
 
     ch = _config_hash()
     result = result.with_columns([

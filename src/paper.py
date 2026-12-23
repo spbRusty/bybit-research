@@ -342,7 +342,9 @@ def paper_run_backtest(events: pl.DataFrame, finalist: dict) -> dict:
         if entry is None or mfe is None or mae is None or ret is None or vol is None:
             continue
 
-        stop_dist = _RISK["stop_k_vol"] * vol * entry
+        # vol_gk_30d — годовая волатильность; к горизонту сделки h_min минут
+        vol_h = vol * (max(h_min, 1) / (365.0 * 1440.0)) ** 0.5
+        stop_dist = _RISK["stop_k_vol"] * vol_h * entry
         if stop_dist <= 0:
             continue
         stop = entry - side * stop_dist
@@ -504,7 +506,8 @@ def shadow_run(events: pl.DataFrame,
                 break
 
             vol = row.get("vol_gk_30d", 0.0) or 0.0
-            stop_dist = _RISK["stop_k_vol"] * vol * entry if vol > 0 else entry * 0.002
+            vol_h = vol * (max(int(hyp.horizon_min), 1) / (365.0 * 1440.0)) ** 0.5
+            stop_dist = _RISK["stop_k_vol"] * vol_h * entry if vol > 0 else entry * 0.002
             if stop_dist <= 0:
                 continue
 

@@ -1,0 +1,129 @@
+"""Скальпинг-пайплайн: no-lookahead, временное выравнивание, maker/taker, cooldown, BH."""
+from __future__ import annotations
+
+import math
+from datetime import datetime, timezone
+
+import numpy as np
+import polars as pl
+
+from src import scalp_features as SF
+from src import scalp_screen as SC
+
+DAY = "2026-12-20"
+DAY0 = int(datetime(2026, 12, 20, tzinfo=timezone.utc).timestamp() * 1000)
+T = DAY0 + 12 * 3600 * 1000  # полдень, кратно 5с
+
+
+def _ob_row(ts, bid, ask, bsz=10.0, asz=10.0):
+    mid = (bid + ask) / 2
+    row = {"timestamp_ms": ts, "best_bid": bid, "best_ask": ask, "mid_price": mid,
+           "spread_bps": (ask - bid) / mid * 1e4, "gap_detected": False}
+    for i in range(1, 11):
+        row[f"bid_px_{i}"] = bid - (i - 1) * 0.01
+        row[f"bid_sz_{i}"] = bsz
+        row[f"ask_px_{i}"] = ask + (i - 1) * 0.01
+        row[f"ask_sz_{i}"] = asz
+    return row
+
+
+def _ob_df(prices=None):
+    """Снимки каждые 5с от T до T+60с."""
+    rows = []
+    for k in range(13):
+        ts = T + k * 5000
+        bid, ask = (100.0 + k * 0.5, 100.02 + k * 0.5) if prices is None else prices[k]
+        rows.append(_ob_row(ts, bid, ask))
+    return pl.DataFrame(rows)
+
+
+def _trades(extra=True):
+    rows = [
+        {"ts": T - 2000, "is_buy": True, "price": 100.0, "size": 1000.0},   # триггер cvd=+1
+    ]
+    if extra:
+        rows.append({"ts": T + 1000, "is_buy": False, "price": 99.5, "size": 1.0})  # пробой бида -> maker fill
+    return pl.DataFrame(rows)
+
+
+def _events(extra=True, trades=None, ob=None):
+    tr = trades if trades is not None else _trades(extra)
+    return SF.build_symbol_day("TESTUSDT", DAY, tr, None, _ob_df() if ob is None else ob, None)
+
+
+def _row_at(ev, ts):
+    r = ev.filter(pl.col("ts_ms") == ts)
+    assert r.height == 1
+    return r.row(0, named=True)
+
+
+def test_no_lookahead_features_at_T():
+    full = _events(extra=True)
+    # обрезаем ВСЕ источники строго после T
+    tr = _trades(True).filter(pl.col("ts") <= T)
+    ob = _ob_df().filter(pl.col("timestamp_ms") <= T)
+    trunc = SF.build_symbol_day("TESTUSDT", DAY, tr, None, ob, None)
+    a = _row_at(full, T); b = _row_at(trunc, T)
+    for col in ("tr_cvd_30s", "tr_rel_vol_30s", "tr_ret_30s_bps", "ob_spread_bps",
+                "ob_microprice_bps", "ob_imbalance_5", "tr_volume") if False else (
+            "tr_cvd_30s", "tr_rel_vol_30s", "tr_ret_30s_bps", "ob_spread_bps",
+            "ob_microprice_bps", "ob_imbalance_5"):
+        va, vb = a.get(col), b.get(col)
+        assert (va is None and vb is None) or (math.isnan(va) and math.isnan(vb)) or va == vb, col
+
+
+def test_time_alignment_dense_vs_sparse():
+    grid = np.arange(T, T + 60000, 5000, dtype=np.int64)
+    sparse = [_ob_row(T + s * 1000, 100.0, 100.02) for s in range(61)]      # 1 msg/s
+    dense = [_ob_row(T + ms, 100.0, 100.02) for ms in range(0, 60000, 25)]  # 40 msg/s
+    a = SF._align_ob(pl.DataFrame(sparse), grid)
+    b = SF._align_ob(pl.DataFrame(dense), grid)
+    assert np.allclose(a["imb5"], b["imb5"], equal_nan=True)
+    assert np.allclose(a["depth_usd5"], b["depth_usd5"], equal_nan=True)
+    assert a["ok"].all() and b["ok"].all()
+
+
+def test_maker_fill_conservative():
+    ev_fill = _events(extra=True)
+    r = _row_at(ev_fill, T)
+    lim = 100.0  # bid на T
+    # fill_ts = T+1000 -> выход на сетке >= T+31000 => T+35000 (k=7): bid=103.5, ask=103.52
+    exp_mt = ((103.5 / lim - 1) - 0.00075) * 1e4
+    assert abs(r["net_maker_taker_long_30s"] - exp_mt) < 1e-6
+    assert math.isfinite(r["net_maker_maker_long_30s"])
+    assert r["net_maker_taker_short_30s"] is None or math.isnan(r["net_maker_taker_short_30s"])
+    # без сделки ниже лимита — филла нет
+    ev_nofill = _events(extra=False)
+    r2 = _row_at(ev_nofill, T)
+    assert r2["net_maker_taker_long_30s"] is None or math.isnan(r2["net_maker_taker_long_30s"])
+
+
+def test_taker_spread_and_fees():
+    ev = _events(extra=True)
+    r = _row_at(ev, T)
+    # вход ask(T)=100.02; выход h=30с: сетка T+30s (k=6): bid=103.0
+    exp = ((103.0 / 100.02 - 1) - 0.0011) * 1e4
+    assert abs(r["net_taker_long_30s"] - exp) < 1e-6
+    assert abs(r["gross_taker_long_30s"] - (103.0 / 100.02 - 1) * 1e4) < 1e-6
+
+
+def test_cooldown_dedup():
+    syms = np.array(["A", "A", "A", "B", "B"])
+    ts = np.array([0, 100_000, 400_000, 50_000, 500_000], dtype=np.int64)
+    keep = SC.cooldown_keep(syms, ts, np.arange(5), cooldown_sec=300)
+    assert keep.tolist() == [0, 2, 3, 4]
+
+
+def test_discovery_quantiles_and_bh():
+    disc = pl.DataFrame({"tr_cvd_30s": list(np.linspace(0, 100, 101))})
+    disc = disc.with_columns([pl.lit(0.0).alias(f) for f in SC.FEATURES if f != "tr_cvd_30s"])
+    conds, thr = SC.build_conditions(disc)
+    assert abs(thr["tr_cvd_30s"][0.9] - 90.0) < 1e-9
+    assert abs(thr["tr_cvd_30s"][0.1] - 10.0) < 1e-9
+    # BH на известных p
+    q = SC.bh_qvalues(np.array([0.001, 0.02, 0.03, 0.5]))
+    assert np.allclose(q, [0.004, 0.04, 0.04, 0.5])
+    # хронологический split: 6 дней -> 4/1/1 и purge-разрыв >= 10 мин
+    per = SC.chrono_periods([f"2026-12-{d:02d}" for d in range(10, 16)])
+    assert len(per["discovery"][2]) == 4 and len(per["validation"][2]) == 1 and len(per["oos"][2]) == 1
+    assert per["discovery"][1] < per["validation"][0]

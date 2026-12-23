@@ -336,7 +336,17 @@ def main(argv: list[str] | None = None) -> int:
     cost = float(GATES["survival_cost"])
     q_bh = float(GATES["bh_q"])
     schema = dict(pl.scan_parquet(src).collect_schema())
-    feats = [n for n in S.numeric_features(schema) if n.startswith(FEATURE_PREFIX)]
+    def _keep_feature(n: str) -> bool:
+        # только безразмерные/относительные/bps-признаки: цены, абсолютные
+        # спреды, vwap и монетные объёмы глубины исключены (масштабируются ценой)
+        if n.startswith(("ob_best_", "ob_vwap_")) or n in ("ob_mid", "ob_spread_abs"):
+            return False
+        if n.startswith("ob_depth_") and not n.startswith(("ob_depth_ratio_", "ob_depth_usd_")):
+            return False
+        return True
+
+    feats = [n for n in S.numeric_features(schema)
+             if n.startswith(FEATURE_PREFIX) and _keep_feature(n)]
     horizons = [h for h in S.HORIZONS if f"return_{h}m" in schema]
     targets = [f"return_{h}m" for h in horizons]
     _PROV["features_sha256"] = hashlib.sha256(
@@ -379,7 +389,6 @@ def main(argv: list[str] | None = None) -> int:
                                 f"гипотез с MIN_N={S.MIN_N} в discovery: 0")
         return _emit(out, ts)
 
-    _remap_sides(rows, cost)
 
     sig = R.benjamini_hochberg(np.nan_to_num([r.get("p_eff", r["p_value"]) for r in rows], nan=1.0), q_bh)
     for r, s in zip(rows, sig):
