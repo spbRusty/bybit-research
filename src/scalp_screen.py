@@ -42,6 +42,9 @@ FEATURES = [
     "ob_imbalance_10", "ob_rel_depth_5", "ob_imb_chg_5s", "ob_imb_chg_30s",
     "ob_depth_chg_5_30s_pct",
     "fut_funding_rate", "fut_basis_bps", "fut_oi_chg_1m_pct", "fut_oi_chg_5m_pct",
+    # состояния рынка (1m свечи; 0/1)
+    "state_squeeze", "state_accumulation", "state_impulse_up",
+    "state_impulse_down", "state_distribution", "state_breakout_up",
 ]
 
 # Ограниченные 2-условные комбинации (высокий/низкий экстремум первого и второго)
@@ -54,6 +57,9 @@ PAIRS = [
     ("fut_oi_chg_5m_pct", "tr_cvd_30s"),
     ("tr_rel_vol_30s", "ob_spread_bps"),
     ("ob_imb_chg_30s", "tr_cvd_30s"),
+    ("state_squeeze", "tr_rel_vol_30s"),
+    ("state_accumulation", "tr_cvd_30s"),
+    ("state_impulse_up", "ob_imbalance_5"),
 ]
 
 MODELS = ("taker", "maker_taker", "maker_maker")
