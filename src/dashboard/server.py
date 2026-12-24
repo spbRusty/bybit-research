@@ -15,6 +15,7 @@ from fastapi import FastAPI, Query, Response
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from config.settings import ROOT
 from src.dashboard import collectors
 
 app = FastAPI(title="Bybit Research Dashboard", version="0.2.0")
@@ -31,6 +32,30 @@ def favicon():
 @app.get("/", response_class=HTMLResponse)
 async def index():
     return (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+
+
+@app.get("/api/scalp-papers")
+def api_scalp_papers():
+    papers = []
+    for name, sub in (("v1", "scalp_shadow"), ("v2", "scalp_shadow_v2"),
+                      ("v3", "scalp_shadow_v3"), ("v4", "scalp_shadow_v4")):
+        state_file = ROOT / "data" / "paper" / sub / "state.json"
+        try:
+            st = json.loads(state_file.read_text())
+        except (OSError, ValueError):
+            st = {}
+        trades = st.get("trades") or []
+        total = int(st.get("trade_count") or len(trades))
+        balance = float(st.get("balance") or 500.0)
+        pnls = [float(t.get("pnl_usd") or 0.0) for t in trades]
+        n0 = total - len(pnls)
+        bal = balance - sum(pnls)
+        pts = [[n0, round(bal, 4)]]
+        for i, pnl in enumerate(pnls, 1):
+            bal += pnl
+            pts.append([n0 + i, round(bal, 4)])
+        papers.append({"name": name, "points": pts})
+    return JSONResponse({"papers": papers})
 
 
 @app.get("/api/paper")

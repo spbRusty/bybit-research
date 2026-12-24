@@ -28,16 +28,17 @@ def main() -> int:
     except (OSError, ValueError):
         pass
     pos = [s for s, q in (st.get("qty") or {}).items() if q and q > 0]
-    sc = {}
-    try:
-        sc = json.loads((ROOT / "data/paper/scalp_shadow/state.json").read_text())
-    except (OSError, ValueError):
-        pass
-    sc2 = {}
-    try:
-        sc2 = json.loads((ROOT / "data/paper/scalp_shadow_v2/state.json").read_text())
-    except (OSError, ValueError):
-        pass
+    def _scalp_state(rel: str) -> dict:
+        try:
+            return json.loads((ROOT / rel).read_text())
+        except (OSError, ValueError):
+            return {}
+    scalp_states = [
+        ("v1", _scalp_state("data/paper/scalp_shadow/state.json")),
+        ("v2 +объём", _scalp_state("data/paper/scalp_shadow_v2/state.json")),
+        ("v3 +спред", _scalp_state("data/paper/scalp_shadow_v3/state.json")),
+        ("v4 +перекос", _scalp_state("data/paper/scalp_shadow_v4/state.json")),
+    ]
     lines = [
         f"Сервисы: {act}/{len(svc)} активны",
         f"L2-вердикт: {res.get('verdict', '?')} · покрытие "
@@ -47,12 +48,9 @@ def main() -> int:
         f"({paper.get('trade_count', 0)} сделок, ${paper.get('balance', 0):.0f})",
         f"Дневной тренд paper: ${st.get('equity', 1000):.2f} · "
         f"позиции: {', '.join(pos) if pos else 'вне рынка'}",
-        (f"Скальп shadow: ${sc.get('balance', 0):.2f} · сделок {sc.get('trade_count', 0)} "
-         f"· win {sc.get('win_count', 0)}"
-         + (f" · {sc['candidate']['model']} {sc['candidate']['side']} {sc['candidate']['horizon_sec']}s"
-            if sc.get("candidate") else "") if sc else "Скальп shadow: нет данных"),
-        (f"Скальп shadow v2 (+фильтр): ${sc2.get('balance', 0):.2f} · сделок {sc2.get('trade_count', 0)} "
-         f"· win {sc2.get('win_count', 0)}" if sc2 else "Скальп shadow v2: нет данных"),
+        *[(f"Скальп {name}: ${st.get('balance', 0):.2f} · сделок {st.get('trade_count', 0)} "
+           f"· win {st.get('win_count', 0)}" if st else f"Скальп {name}: нет данных")
+          for name, st in scalp_states],
         "Следующий сигнал: 03:15 МСК",
     ]
     now = datetime.now().strftime("%d.%m %H:%M")

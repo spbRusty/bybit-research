@@ -17,7 +17,7 @@ import polars as pl
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from config.settings import DATA, RESULTS_DIR  # noqa: E402
-from src.notify import notify  # noqa: E402
+from src.scalp_shadow_runner import notify_trade  # noqa: E402
 from src import scalp_screen as SC  # noqa: E402
 
 STATE_DIR = DATA / "paper" / "scalp_shadow"
@@ -100,6 +100,7 @@ def main() -> int:
         return 0
     last_ts = {k: int(v) for k, v in (st.get("last_ts") or {}).items()}
     new_trades = []
+    notify_items = []
     max_seen = watermark
     for row in sub.iter_rows(named=True):
         ts = int(row["ts_ms"]); sim = row["symbol"]
@@ -115,8 +116,10 @@ def main() -> int:
         st["win_count"] += int(net_bps > 0)
         tr = {"ts": datetime.fromtimestamp(ts / 1000, tz=timezone.utc).isoformat(),
               "symbol": sim, "model": model, "side": side, "horizon_sec": h,
-              "net_bps": round(net_bps, 3), "pnl_usd": round(pnl, 4)}
+              "net_bps": round(net_bps, 3), "pnl_usd": round(pnl, 4),
+              "balance_after": st["balance"]}
         new_trades.append(tr)
+        notify_items.append((tr, st["balance"], st["trade_count"], st["win_count"]))
     st["processed_until"] = max(watermark, max_seen)
     st["last_ts"] = last_ts
     st["trades"] = (list(st.get("trades") or []) + new_trades)[-TRADE_LOG_KEEP:]
@@ -125,11 +128,8 @@ def main() -> int:
         with open(TRADES_FILE, "a") as f:
             for tr in new_trades:
                 f.write(json.dumps(tr, ensure_ascii=False) + "\n")
-        notify("Scalp shadow paper: новые сделки",
-               f"Кандидат: {cand['condition']}\n{model} {side} {h}s\n"
-               f"Сделок: {len(new_trades)}; pnl {sum(t['pnl_usd'] for t in new_trades):+.2f}$\n"
-               f"Баланс: {st['balance']:.2f}$; всего сделок: {st['trade_count']}, "
-               f"win {st['win_count']}/{st['trade_count']}", tags="chart_with_upwards_trend")
+        for tr, bal, tc, wc in notify_items:
+            notify_trade("v1", tr, bal, tc, wc)
     print(f"processed {len(new_trades)} trades; balance {st['balance']:.2f}; "
           f"total {st['trade_count']}, win {st['win_count']}", flush=True)
     return 0

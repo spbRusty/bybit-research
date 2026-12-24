@@ -1,6 +1,7 @@
 """Скальпинг-пайплайн: no-lookahead, временное выравнивание, maker/taker, cooldown, BH."""
 from __future__ import annotations
 
+import json
 import math
 from datetime import datetime, timezone
 
@@ -138,3 +139,27 @@ def test_condition_mask_excludes_nan():
     out = SC.condition_mask(df, cond)
     assert out.height == 1
     assert out["tr_absorption_30s"].to_list() == [2.0]
+
+
+def test_shadow_runner_v3_state_and_notify(tmp_path, monkeypatch):
+    from src import scalp_shadow_runner as R
+    ev = pl.DataFrame({
+        "ts_ms": [100000, 200000, 500000],
+        "symbol": ["AAAUSDT", "AAAUSDT", "BBBUSDT"],
+        "tr_absorption_30s": [2.0, 2.0, 2.0],
+        "ob_spread_bps": [30.0, 30.0, 20.0],
+        "tr_rel_vol_30s": [20.0, 20.0, 20.0],
+        "tr_cvd_30s": [0.5, 0.5, 0.5],
+        "net_maker_maker_short_180s": [20.0, 20.0, 20.0],
+    })
+    monkeypatch.setattr(R.SC, "load_events", lambda: ev)
+    sent = []
+    monkeypatch.setattr(R, "notify_trade", lambda *a: sent.append(a))
+    cond = "(pl.col('tr_absorption_30s') gt 1.56595) & (pl.col('ob_spread_bps') gt 23.6015)"
+    assert R.run_paper("v3", tmp_path, cond, "maker_maker", "short", 180,
+                       "net_maker_maker_short_180s", 0, {"filter": "x"}) == 0
+    st = json.loads((tmp_path / "state.json").read_text())
+    assert st["trade_count"] == 1 and st["balance"] == 500.02
+    assert st["processed_until"] == 500000
+    assert len(sent) == 1 and sent[0][0] == "v3"
+    assert sent[0][1]["balance_after"] == 500.02

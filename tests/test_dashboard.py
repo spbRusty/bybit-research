@@ -271,12 +271,13 @@ class TestHypothesesDisplayStatus(unittest.TestCase):
 
 
 class TestOrderbookNaming(unittest.TestCase):
-    """Fix 8: HTML headers disambiguate reconstructed OB vs legacy streams."""
+    """Новый минимальный дашборд: только 4 графика пейперов."""
 
-    def test_headers_renamed(self):
+    def test_four_paper_charts(self):
         html = INDEX_HTML.read_text(encoding="utf-8")
-        self.assertIn("<h2>Коллектор стакана (реконструкция)</h2>", html)
-        self.assertIn("<h2>Захваты стакана по событиям</h2>", html)
+        for vid in ("v1", "v2", "v3", "v4"):
+            self.assertIn(f'id="{vid}"', html)
+        self.assertIn("/api/scalp-papers", html)
 
 
 class TestResearchGateRoute(unittest.TestCase):
@@ -339,24 +340,14 @@ class TestObGapMetric(unittest.TestCase):
 
 
 class TestStatusBlocks(unittest.TestCase):
-    """Dashboard UX blocks: display-only System Status / Live Data."""
+    """Старые блоки и заголовки с дашборда убраны."""
 
-    def test_system_status_block_present(self):
+    def test_no_headings_or_old_blocks(self):
         html = INDEX_HTML.read_text(encoding="utf-8")
-        self.assertIn('<div class="grid g3" id="row-sys">', html)
-        for hid in ("sys-data", "sys-research", "sys-paper"):
-            self.assertIn(f'id="{hid}"', html)
-
-    def test_live_data_block_present(self):
-        html = INDEX_HTML.read_text(encoding="utf-8")
-        self.assertIn('id="ld-rows"', html)
-
-    def test_render_functions_registered_in_refresh_all(self):
-        html = INDEX_HTML.read_text(encoding="utf-8")
-        self.assertIn(
-            "renderSysStatus(), renderResearchController(), renderLiveData()",
-            html,
-        )
+        self.assertNotIn("<h1", html)
+        self.assertNotIn("<h2", html)
+        for hid in ("row-overview", "row-sys", "ld-rows", "alerts-bar"):
+            self.assertNotIn(f'id="{hid}"', html)
 
 
 class TestNewRoutes(unittest.TestCase):
@@ -366,7 +357,7 @@ class TestNewRoutes(unittest.TestCase):
         from src.dashboard.server import app
         paths = {r.path for r in app.routes}
         for p in ("/api/overview", "/api/coverage", "/api/collectors",
-                  "/api/equity", "/api/milestones"):
+                  "/api/equity", "/api/milestones", "/api/scalp-papers"):
             self.assertIn(p, paths)
 
 
@@ -656,28 +647,39 @@ class TestNextTimerRun(unittest.TestCase):
 
 
 class TestRedesignHtml(unittest.TestCase):
-    """Redesign: обзорный блок, воронка и сводка-справочник в index.html."""
+    """Минимальный дашборд: 4 графика «кошелёк — сделки», без лишних надписей."""
 
     def setUp(self):
         self.html = INDEX_HTML.read_text(encoding="utf-8")
 
-    def test_overview_bar_present(self):
-        self.assertIn('id="row-overview"', self.html)
-        for hid in ("ov-verdict", "ov-days", "ov-coverage", "ov-collectors", "ov-paper"):
-            self.assertIn(f'id="{hid}"', self.html)
+    def test_only_paper_charts(self):
+        self.assertEqual(self.html.count("<canvas"), 4)
+        for old in ("row-overview", "ref-details", "funnel", "coverage-table",
+                    "collectors-row", "status-dot"):
+            self.assertNotIn(old, self.html)
 
-    def test_funnel_coverage_collectors_present(self):
-        for hid in ("funnel", "funnel-blocker", "coverage-table", "collectors-row"):
-            self.assertIn(f'id="{hid}"', self.html)
+    def test_scalp_papers_endpoint_called(self):
+        self.assertIn("/api/scalp-papers", self.html)
+        self.assertIn("setInterval", self.html)
 
-    def test_reference_blocks_moved_into_details(self):
-        self.assertIn('id="ref-details"', self.html)
-        for hid in ("t-risk", "t-sizing", "t-costs", "t-stakes"):
-            self.assertIn(f'id="{hid}"', self.html)
-
-    def test_new_endpoints_called(self):
-        for ep in ("/overview", "/coverage", "/collectors", "/equity", "/milestones"):
-            self.assertIn(f"fetchJSON('{ep}')", self.html)
+    def test_scalp_papers_endpoint_shape(self):
+        from src.dashboard import server
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            (tmp / "data" / "paper" / "scalp_shadow").mkdir(parents=True)
+            (tmp / "data" / "paper" / "scalp_shadow" / "state.json").write_text(
+                json.dumps({"balance": 500.1, "trade_count": 1, "trades": [
+                    {"pnl_usd": 0.1}]}))
+            with patch.object(server, "ROOT", tmp):
+                resp = server.api_scalp_papers()
+            payload = json.loads(resp.body)
+            names = [p["name"] for p in payload["papers"]]
+            self.assertEqual(names, ["v1", "v2", "v3", "v4"])
+            self.assertEqual(payload["papers"][0]["points"][0], [0, 500.0])
+            self.assertAlmostEqual(payload["papers"][0]["points"][-1][1], 500.1)
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

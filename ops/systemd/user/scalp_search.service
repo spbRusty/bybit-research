@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=/home/vlad/Документы/построение
-ExecStart=/bin/bash -c '/home/vlad/Документы/построение/.venv/bin/python scripts/build_scalp_events.py && /home/vlad/Документы/построение/.venv/bin/python scripts/add_market_states.py && /home/vlad/Документы/построение/.venv/bin/python -m src.scalp_screen && /home/vlad/Документы/построение/.venv/bin/python scripts/scalp_paper.py && /home/vlad/Документы/построение/.venv/bin/python scripts/scalp_paper_v2.py'
+ExecStart=/bin/bash -c '/home/vlad/Документы/построение/.venv/bin/python scripts/build_scalp_events.py && /home/vlad/Документы/построение/.venv/bin/python scripts/add_market_states.py && /home/vlad/Документы/построение/.venv/bin/python -m src.scalp_screen && /home/vlad/Документы/построение/.venv/bin/python scripts/scalp_paper.py && /home/vlad/Документы/построение/.venv/bin/python scripts/scalp_paper_v2.py && /home/vlad/Документы/построение/.venv/bin/python scripts/scalp_paper_v3.py && /home/vlad/Документы/построение/.venv/bin/python scripts/scalp_paper_v4.py'
 TimeoutStartSec=infinity
 StandardOutput=append:/home/vlad/Документы/построение/logs/scalp_search.log
 StandardError=append:/home/vlad/Документы/построение/logs/scalp_search.log
