@@ -38,6 +38,7 @@ def main() -> int:
         ("v2 +объём", _scalp_state("data/paper/scalp_shadow_v2/state.json")),
         ("v3 +спред", _scalp_state("data/paper/scalp_shadow_v3/state.json")),
         ("v4 +перекос", _scalp_state("data/paper/scalp_shadow_v4/state.json")),
+        ("v5 порог ниже", _scalp_state("data/paper/scalp_shadow_v5/state.json")),
     ]
     lines = [
         f"Сервисы: {act}/{len(svc)} активны",

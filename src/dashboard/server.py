@@ -38,7 +38,8 @@ async def index():
 def api_scalp_papers():
     papers = []
     for name, sub in (("v1", "scalp_shadow"), ("v2", "scalp_shadow_v2"),
-                      ("v3", "scalp_shadow_v3"), ("v4", "scalp_shadow_v4")):
+                      ("v3", "scalp_shadow_v3"), ("v4", "scalp_shadow_v4"),
+                      ("v5", "scalp_shadow_v5")):
         state_file = ROOT / "data" / "paper" / sub / "state.json"
         try:
             st = json.loads(state_file.read_text())
