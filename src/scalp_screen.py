@@ -45,6 +45,10 @@ FEATURES = [
     # состояния рынка (1m свечи; 0/1)
     "state_squeeze", "state_accumulation", "state_impulse_up",
     "state_impulse_down", "state_distribution", "state_breakout_up",
+    # новые (24.12): крупные сделки, интенсивность, лучший уровень, час суток
+    "ob_spread_rel_60m", "ob_b1_chg_5s_pct", "ob_a1_chg_5s_pct",
+    "tr_big_share_30s", "tr_big_cvd_30s", "tr_count_30s",
+    "tr_since_trade_sec", "tr_since_big_sec", "hour_utc",
 ]
 
 # Ограниченные 2-условные комбинации (высокий/низкий экстремум первого и второго)

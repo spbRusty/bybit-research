@@ -50,6 +50,20 @@ def load_candidate() -> tuple[dict | None, str | None]:
                 c.get("oos", {}).get("net_bps")]
         vals = [v for v in vals if isinstance(v, (int, float))]
         return min(vals) if vals else -1e9
+    # Пин текущего кандидата: не переключаться на другой, пока он в списке
+    # (эксперимент идёт непрерывно по одному правилу).
+    try:
+        cur = json.loads(STATE_FILE.read_text()).get("candidate") or {}
+        ccond = cur.get("condition")
+        cside = cur.get("side"); cm = cur.get("model"); ch = cur.get("horizon_sec")
+        if ccond:
+            same = [c for c in d["candidates"]
+                    if c.get("condition") == ccond and c.get("model") == cm
+                    and c.get("side") == cside and int(c.get("horizon_sec", -1)) == int(ch)]
+            if same:
+                return same[0], files[-1].name
+    except (OSError, ValueError):
+        pass
     return max(d["candidates"], key=floor), files[-1].name
 
 

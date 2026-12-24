@@ -180,6 +180,20 @@ def build_symbol_day(symbol: str, date: str, trades: pl.DataFrame,
     prev_med = _rolling_median_shift(vol30, 30 * 60 * 1000 // GRID_MS)
     rel_vol30 = np.where(prev_med > 0, vol30 / (prev_med + 1e-12), np.nan)
     absorption30 = np.abs(cvd30) * np.nan_to_num(rel_vol30, nan=0.0) / (np.abs(ret30) + 1.0)
+    # --- новые признаки: крупные сделки, интенсивность, давность сделки ---
+    cnt30 = _win_sum(t_ts, np.ones(len(t_ts)), grid, 30_000)
+    big_mask = t_usd >= 10_000.0
+    b_usd = np.where(big_mask, t_usd, 0.0)
+    bb30 = _win_sum(t_ts, np.where(t_buy, b_usd, 0.0), grid, 30_000)
+    bs30 = _win_sum(t_ts, np.where(~t_buy, b_usd, 0.0), grid, 30_000)
+    btot30 = bb30 + bs30
+    tr_big_share30 = btot30 / (vol30 + 1e-12)
+    tr_big_cvd30 = np.where(btot30 > 0, (bb30 - bs30) / (btot30 + 1e-12), np.nan)
+    last_tr_ts = _last_at(t_ts, t_ts.astype(float), grid)
+    tr_since_trade = (grid - last_tr_ts) / 1000.0
+    big_ts = t_ts[big_mask]
+    last_big_ts = _last_at(big_ts, big_ts.astype(float), grid) if len(big_ts) else np.full(n, np.nan)
+    tr_since_big = (grid - last_big_ts) / 1000.0
 
     # ---------- liquidations ----------
     liq_buy = np.zeros(n); liq_sell = np.zeros(n); liq_tot = np.zeros(n); liq_imb = np.full(n, np.nan); liq_rel = np.full(n, np.nan)
@@ -238,6 +252,16 @@ def build_symbol_day(symbol: str, date: str, trades: pl.DataFrame,
     imb_chg_30s = imb5 - np.roll(imb5, shift30); imb_chg_30s[:shift30] = np.nan
     depth_prev = np.roll(depth_usd5, shift30); depth_prev[:shift30] = np.nan
     depth_chg_pct = np.where(depth_prev > 0, (depth_usd5 - depth_prev) / depth_prev * 100.0, np.nan)
+    # изменения объёма на лучшем уровне за 5с и спред относительно медианы 60м
+    _b1, _a1 = obf["b1"], obf["a1"]
+    _b1p = np.roll(_b1, 1); _b1p[0] = np.nan
+    _a1p = np.roll(_a1, 1); _a1p[0] = np.nan
+    b1_chg5 = np.where((_b1p > 0) & valid_ob, (_b1 / _b1p - 1.0) * 100.0, np.nan)
+    a1_chg5 = np.where((_a1p > 0) & valid_ob, (_a1 / _a1p - 1.0) * 100.0, np.nan)
+    _sp_f = np.nan_to_num(np.where(valid_ob, spread, np.nan), nan=0.0)
+    _med_sp = _rolling_median_shift(_sp_f, 60 * 60 * 1000 // GRID_MS)
+    spread_rel60 = np.where((_med_sp > 0) & valid_ob, spread / (_med_sp + 1e-12), np.nan)
+    hour_arr = ((grid // 3_600_000) % 24).astype(np.float64)
 
     # ---------- futures ----------
     fut_funding = np.full(n, np.nan); fut_basis = np.full(n, np.nan)
@@ -293,6 +317,11 @@ def build_symbol_day(symbol: str, date: str, trades: pl.DataFrame,
         "ob_imb_chg_30s": imb_chg_30s[ev_idx], "ob_depth_chg_5_30s_pct": depth_chg_pct[ev_idx],
         "fut_funding_rate": fut_funding[ev_idx], "fut_basis_bps": fut_basis[ev_idx],
         "fut_oi_chg_1m_pct": fut_oi_1m[ev_idx], "fut_oi_chg_5m_pct": fut_oi_5m[ev_idx],
+        "tr_count_30s": cnt30[ev_idx], "tr_big_share_30s": tr_big_share30[ev_idx],
+        "tr_big_cvd_30s": tr_big_cvd30[ev_idx], "tr_since_trade_sec": tr_since_trade[ev_idx],
+        "tr_since_big_sec": tr_since_big[ev_idx], "ob_spread_rel_60m": spread_rel60[ev_idx],
+        "ob_b1_chg_5s_pct": b1_chg5[ev_idx], "ob_a1_chg_5s_pct": a1_chg5[ev_idx],
+        "hour_utc": hour_arr[ev_idx],
         "ob_quality": np.where(valid_ob[ev_idx], "ok", "bad"),
     }
     # цены/состояния для форвардов
