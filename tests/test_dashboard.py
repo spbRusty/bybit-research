@@ -275,7 +275,7 @@ class TestOrderbookNaming(unittest.TestCase):
 
     def test_four_paper_charts(self):
         html = INDEX_HTML.read_text(encoding="utf-8")
-        for vid in ("v1", "v2", "v3", "v4", "v5"):
+        for vid in ("v1", "v2", "v3", "v4", "v5", "v6"):
             self.assertIn(f'id="{vid}"', html)
         self.assertIn("/api/scalp-papers", html)
 
@@ -653,7 +653,7 @@ class TestRedesignHtml(unittest.TestCase):
         self.html = INDEX_HTML.read_text(encoding="utf-8")
 
     def test_only_paper_charts(self):
-        self.assertEqual(self.html.count("<canvas"), 5)
+        self.assertEqual(self.html.count("<canvas"), 6)
         for old in ("row-overview", "ref-details", "funnel", "coverage-table",
                     "collectors-row", "status-dot"):
             self.assertNotIn(old, self.html)
@@ -674,7 +674,7 @@ class TestRedesignHtml(unittest.TestCase):
                 resp = server.api_scalp_papers()
             payload = json.loads(resp.body)
             names = [p["name"] for p in payload["papers"]]
-            self.assertEqual(names, ["v1", "v2", "v3", "v4", "v5"])
+            self.assertEqual(names, ["v1", "v2", "v3", "v4", "v5", "v6"])
             self.assertEqual(payload["papers"][0]["points"][0], [0, 500.0, "", ""])
             self.assertAlmostEqual(payload["papers"][0]["points"][-1][1], 500.1)
             self.assertEqual(payload["papers"][0]["points"][-1][2:], ["BTC", "шорт"])
