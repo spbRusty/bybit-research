@@ -333,7 +333,8 @@ def build_symbol_day(symbol: str, date: str, trades: pl.DataFrame,
                 seg_buy = t_buy[a:b]; seg_px = t_px[a:b]; seg_ts = t_ts[a:b]
                 lim_l = bid[i]
                 if np.isfinite(lim_l) and lim_l > 0:
-                    hit = (~seg_buy) & (seg_px < lim_l)
+                    # лимитка на лучшем биде исполняется и сделкой ровно по bid
+                    hit = (~seg_buy) & (seg_px <= lim_l)
                     if hit.any():
                         fts = int(seg_ts[np.argmax(hit)])
                         kk = int(np.searchsorted(grid, fts + h * 1000, side="left"))
@@ -342,7 +343,7 @@ def build_symbol_day(symbol: str, date: str, trades: pl.DataFrame,
                             mm_long[k] = ((ask[kk] / lim_l - 1) - MAKER_FEE) * 1e4
                 lim_s = ask[i]
                 if np.isfinite(lim_s) and lim_s > 0:
-                    hit = seg_buy & (seg_px > lim_s)
+                    hit = seg_buy & (seg_px >= lim_s)
                     if hit.any():
                         fts = int(seg_ts[np.argmax(hit)])
                         kk = int(np.searchsorted(grid, fts + h * 1000, side="left"))
