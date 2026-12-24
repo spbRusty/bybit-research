@@ -52,8 +52,8 @@ function draw(name){
   ctx.beginPath();
   pts.forEach((p,i)=>{const x=px(p[0]),y=py(p[1]);i?ctx.lineTo(x,y):ctx.moveTo(x,y);});
   ctx.stroke();
-  ctx.fillStyle='#8b949e';ctx.font='11px -apple-system,BlinkMacSystemFont,Arial,sans-serif';
-  ctx.fillText(name,6,14);
+  ctx.fillStyle='#ff9f43';ctx.font='bold 20px -apple-system,BlinkMacSystemFont,Arial,sans-serif';
+  ctx.fillText(pts[pts.length-1][1].toFixed(2),8,26);
   c._geom={L,R,T,B,w,h,xmin,xmax,ymin,ymax,px,py,pts};
 }
 function drawAll(){document.querySelectorAll('canvas').forEach(c=>draw(c.id));}
