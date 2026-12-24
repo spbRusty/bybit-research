@@ -127,3 +127,14 @@ def test_discovery_quantiles_and_bh():
     per = SC.chrono_periods([f"2026-12-{d:02d}" for d in range(10, 16)])
     assert len(per["discovery"][2]) == 4 and len(per["validation"][2]) == 1 and len(per["oos"][2]) == 1
     assert per["discovery"][1] < per["validation"][0]
+
+
+def test_condition_mask_excludes_nan():
+    df = pl.DataFrame({
+        "tr_absorption_30s": [2.0, float("nan"), 1.0],
+        "ob_spread_bps": [25.0, 25.0, 25.0],
+    })
+    cond = "(pl.col('tr_absorption_30s') gt 1.56595) & (pl.col('ob_spread_bps') gt 19.9667)"
+    out = SC.condition_mask(df, cond)
+    assert out.height == 1
+    assert out["tr_absorption_30s"].to_list() == [2.0]

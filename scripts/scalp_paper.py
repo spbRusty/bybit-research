@@ -93,10 +93,8 @@ def main() -> int:
         print("no new events", flush=True)
         return 0
     try:
-        # condition в отчёте — человекочитаемая ("pl.col('x') gt 1.2"); в polars-выражение
-        expr = cand["condition"].replace(" gt ", " > ").replace(" lt ", " < ")
-        cond = eval(expr, {"pl": pl})
-        sub = ev.filter(cond).filter(pl.col(col).is_finite()).sort(["symbol", "ts_ms"])
+        sub = SC.condition_mask(ev, cand["condition"]).filter(
+            pl.col(col).is_finite()).sort(["symbol", "ts_ms"])
     except Exception as e:  # noqa: BLE001
         print("bad condition:", e, flush=True)
         return 0

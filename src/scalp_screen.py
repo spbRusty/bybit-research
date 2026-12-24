@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -71,6 +72,19 @@ MODELS = ("taker", "maker_taker", "maker_maker")
 
 def _norm_symbol(s: str) -> str:
     return s.upper().replace("-", "").replace("/", "")
+
+
+def condition_mask(df: pl.DataFrame, cond: str) -> pl.DataFrame:
+    """Фильтр событий по условию кандидата с явной проверкой конечности значений.
+
+    В Polars NaN > числа даёт True (NaN считается больше любого числа), поэтому
+    без проверки is_finite в пропуски данных (например, первые 30 минут новых
+    суток) могли проходить ложные сигналы.
+    """
+    expr = cond.replace(" gt ", " > ").replace(" lt ", " < ")
+    cols = re.findall(r"pl\.col\('([^']+)'\)", cond)
+    finite = pl.all_horizontal([pl.col(c).is_finite() for c in cols])
+    return df.filter(eval(expr, {"pl": pl}) & finite)
 
 
 def load_events() -> pl.DataFrame:
