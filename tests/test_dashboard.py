@@ -669,14 +669,15 @@ class TestRedesignHtml(unittest.TestCase):
             (tmp / "data" / "paper" / "scalp_shadow").mkdir(parents=True)
             (tmp / "data" / "paper" / "scalp_shadow" / "state.json").write_text(
                 json.dumps({"balance": 500.1, "trade_count": 1, "trades": [
-                    {"pnl_usd": 0.1}]}))
+                    {"pnl_usd": 0.1, "symbol": "BTCUSDT", "side": "short"}]}))
             with patch.object(server, "ROOT", tmp):
                 resp = server.api_scalp_papers()
             payload = json.loads(resp.body)
             names = [p["name"] for p in payload["papers"]]
             self.assertEqual(names, ["v1", "v2", "v3", "v4"])
-            self.assertEqual(payload["papers"][0]["points"][0], [0, 500.0])
+            self.assertEqual(payload["papers"][0]["points"][0], [0, 500.0, "", ""])
             self.assertAlmostEqual(payload["papers"][0]["points"][-1][1], 500.1)
+            self.assertEqual(payload["papers"][0]["points"][-1][2:], ["BTC", "шорт"])
         finally:
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)

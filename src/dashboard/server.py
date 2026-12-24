@@ -50,10 +50,15 @@ def api_scalp_papers():
         pnls = [float(t.get("pnl_usd") or 0.0) for t in trades]
         n0 = total - len(pnls)
         bal = balance - sum(pnls)
-        pts = [[n0, round(bal, 4)]]
-        for i, pnl in enumerate(pnls, 1):
+        pts = [[n0, round(bal, 4), "", ""]]
+        for i, (tr, pnl) in enumerate(zip(trades, pnls), 1):
             bal += pnl
-            pts.append([n0 + i, round(bal, 4)])
+            sym = str(tr.get("symbol") or "")
+            if sym.endswith("USDT"):
+                sym = sym[:-4]
+            side = {"short": "шорт", "long": "лонг"}.get(str(tr.get("side") or ""),
+                                                            str(tr.get("side") or ""))
+            pts.append([n0 + i, round(bal, 4), sym, side])
         papers.append({"name": name, "points": pts})
     return JSONResponse({"papers": papers})
 
