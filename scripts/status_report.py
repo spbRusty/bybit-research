@@ -33,6 +33,11 @@ def main() -> int:
         sc = json.loads((ROOT / "data/paper/scalp_shadow/state.json").read_text())
     except (OSError, ValueError):
         pass
+    sc2 = {}
+    try:
+        sc2 = json.loads((ROOT / "data/paper/scalp_shadow_v2/state.json").read_text())
+    except (OSError, ValueError):
+        pass
     lines = [
         f"Сервисы: {act}/{len(svc)} активны",
         f"L2-вердикт: {res.get('verdict', '?')} · покрытие "
@@ -46,6 +51,8 @@ def main() -> int:
          f"· win {sc.get('win_count', 0)}"
          + (f" · {sc['candidate']['model']} {sc['candidate']['side']} {sc['candidate']['horizon_sec']}s"
             if sc.get("candidate") else "") if sc else "Скальп shadow: нет данных"),
+        (f"Скальп shadow v2 (+фильтр): ${sc2.get('balance', 0):.2f} · сделок {sc2.get('trade_count', 0)} "
+         f"· win {sc2.get('win_count', 0)}" if sc2 else "Скальп shadow v2: нет данных"),
         "Следующий сигнал: 03:15 МСК",
     ]
     now = datetime.now().strftime("%d.%m %H:%M")
