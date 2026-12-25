@@ -21,15 +21,55 @@ SIZE_USD = 10.0
 TRADE_LOG_KEEP = 500
 
 
-def notify_trade(version: str, tr: dict, balance: float, trade_count: int,
-                 win_count: int) -> None:
-    notify(f"Пейпер {version}: {tr['symbol']} {tr['side']} {tr['horizon_sec']}с",
-           f"Версия: {version}\n"
-           f"Сделка: {tr['symbol']} {tr['side']} {tr['horizon_sec']}с · "
-           f"{tr['net_bps']:+.1f} б.п. · {tr['pnl_usd']:+.2f}$\n"
-           f"Кошелёк {version}: ${balance:.2f} · сделок {trade_count} · "
-           f"win {win_count}/{trade_count}",
-           tags="chart_with_upwards_trend")
+_MSG_LIMIT = 3000  # байт: оставляем запас до лимита ntfy 4096
+
+
+def notify_trades_batch(version: str, trades: list[dict], balance: float,
+                        trade_count: int, win_count: int) -> None:
+    """Одна сводка на версию за запуск (внутри — все новые сделки списком).
+
+    ntfy.sh ограничивает частоту и дневной объём сообщений: по одному
+    уведомлению на сделку при десятках сделок за запуск даёт HTTP 429.
+    Сообщение режется на части, если не влезает в лимит размера.
+    """
+    if not trades:
+        return
+    header = (f"Версия: {version}\n"
+              f"Кошелёк {version}: ${balance:.2f} · сделок {trade_count} · "
+              f"win {win_count}/{trade_count}")
+    side_ru = {"short": "шорт", "long": "лонг"}
+    lines = []
+    for tr in trades:
+        line = (f"{tr['symbol']} {side_ru.get(tr['side'], tr['side'])} "
+                f"{tr['net_bps']:+.1f}бп {tr['pnl_usd']:+.2f}$")
+        if tr.get("balance_after") is not None:
+            line += f" → ${tr['balance_after']:.2f}"
+        lines.append(line)
+    chunks: list[list[str]] = []
+    cur: list[str] = []
+    size = len(header.encode("utf-8")) + 120
+    for line in lines:
+        b = len((line + "\n").encode("utf-8"))
+        if cur and size + b > _MSG_LIMIT:
+            chunks.append(cur); cur = []; size = len(header.encode("utf-8")) + 120
+        cur.append(line); size += b
+    if cur:
+        chunks.append(cur)
+    total = len(trades)
+    total_pnl = sum(float(t["pnl_usd"]) for t in trades)
+    start = 1
+    for i, chunk in enumerate(chunks, 1):
+        end = start + len(chunk) - 1
+        if len(chunks) == 1:
+            title = f"Пейпер {version}: {total} сделок · ${balance:.2f}"
+            body = (header + f"\nСделки за запуск: {total} · PnL {total_pnl:+.2f}$\n"
+                    + "\n".join(chunk))
+        else:
+            title = f"Пейпер {version}: сделки {start}–{end} из {total}"
+            body = (header + f"\nСделки {start}–{end} из {total} · "
+                    f"PnL за запуск {total_pnl:+.2f}$\n" + "\n".join(chunk))
+        notify(title, body, tags="chart_with_upwards_trend")
+        start = end + 1
 
 
 def run_paper(version: str, state_dir: Path, condition: str, model: str,
@@ -69,7 +109,6 @@ def run_paper(version: str, state_dir: Path, condition: str, model: str,
     cooldown_ms = int(SC.CFG["costs"]["cooldown_sec"]) * 1000
     last_ts = {k: int(v) for k, v in (st.get("last_ts") or {}).items()}
     new_trades = []
-    notify_items = []
     max_seen = max(watermark, int(ev["ts_ms"].max()))
     for row in sub.iter_rows(named=True):
         ts = int(row["ts_ms"]); sim = row["symbol"]
@@ -88,7 +127,6 @@ def run_paper(version: str, state_dir: Path, condition: str, model: str,
               "pnl_usd": round(pnl, 4),
               "balance_after": st["balance"]}
         new_trades.append(tr)
-        notify_items.append((tr, st["balance"], st["trade_count"], st["win_count"]))
     st["processed_until"] = max_seen
     st["last_ts"] = last_ts
     st["trades"] = (list(st.get("trades") or []) + new_trades)[-TRADE_LOG_KEEP:]
@@ -97,8 +135,8 @@ def run_paper(version: str, state_dir: Path, condition: str, model: str,
         with open(trades_file, "a") as f:
             for tr in new_trades:
                 f.write(json.dumps(tr, ensure_ascii=False) + "\n")
-        for tr, bal, tc, wc in notify_items:
-            notify_trade(version, tr, bal, tc, wc)
+        notify_trades_batch(version, new_trades, st["balance"],
+                            st["trade_count"], st["win_count"])
     print(f"{version}: processed {len(new_trades)} trades; balance "
           f"{st['balance']:.2f}; total {st['trade_count']}, win {st['win_count']}",
           flush=True)
