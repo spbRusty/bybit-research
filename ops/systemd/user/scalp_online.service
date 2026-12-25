@@ -1,0 +1,15 @@
+[Unit]
+Description=Scalping online paper: build recent events + process 6 papers every 5 min
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/vlad/Документы/построение
+ExecStart=/usr/bin/flock -w 600 /tmp/scalp_pipeline.lock /bin/bash -c '/home/vlad/Документы/построение/.venv/bin/python scripts/build_scalp_events.py && /home/vlad/Документы/построение/.venv/bin/python scripts/scalp_paper.py && /home/vlad/Документы/построение/.venv/bin/python scripts/scalp_paper_v2.py && /home/vlad/Документы/построение/.venv/bin/python scripts/scalp_paper_v3.py && /home/vlad/Документы/построение/.venv/bin/python scripts/scalp_paper_v4.py && /home/vlad/Документы/построение/.venv/bin/python scripts/scalp_paper_v5.py && /home/vlad/Документы/построение/.venv/bin/python scripts/scalp_paper_v6.py'
+TimeoutStartSec=infinity
+StandardOutput=append:/home/vlad/Документы/построение/logs/scalp_online.log
+StandardError=append:/home/vlad/Документы/построение/logs/scalp_online.log
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
