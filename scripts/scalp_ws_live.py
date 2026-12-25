@@ -63,6 +63,7 @@ VERSIONS = {
 
 trades_buf: dict[str, deque] = defaultdict(deque)
 books_buf: dict[str, deque] = defaultdict(deque)
+liq_buf: dict[str, deque] = defaultdict(deque)
 last_book: dict[str, tuple[int, float, float, float, float]] = {}
 vol_hist: dict[str, deque] = defaultdict(lambda: deque(maxlen=VOL_HIST))
 last_event_ts: dict[str, int] = {}
@@ -88,6 +89,10 @@ def _prune(sym: str, now_ms: int) -> None:
     if bb:
         while bb and bb[0][0] < cut:
             bb.popleft()
+    lb = liq_buf.get(sym)
+    if lb:
+        while lb and lb[0][0] < cut:
+            lb.popleft()
 
 
 def _warmup(now_ms: int) -> None:
@@ -136,6 +141,24 @@ def _warmup(now_ms: int) -> None:
         h = vol_hist[s]
         for v in vols[:-1]:  # последнюю точку добавим на первом тике
             h.append(float(v))
+    # ликвидации за последние 35 минут (для триггера)
+    liq_files = []
+    for d in dates:
+        liq_files.extend(glob.glob(str(MARKET_DATA_DIR / "liquidation" / "linear" / "*" / f"{d}.parquet")))
+    if liq_files:
+        try:
+            ldf = (pl.scan_parquet(liq_files, include_file_paths="path")
+                   .filter(pl.col("ts") >= now_ms - 120_000)
+                   .with_columns(pl.col("path").str.extract(r"/linear/([^/]+)/", 1).alias("symbol"))
+                   .select(["symbol", "ts", "is_sell", "price", "size"]).collect())
+            for sym, sub in ldf.group_by("symbol"):
+                s_ = sym[0] if isinstance(sym, tuple) else sym
+                dq = liq_buf[s_]
+                for t, is_sell, p, q in zip(sub["ts"].to_numpy(), sub["is_sell"].to_numpy(),
+                                            sub["price"].to_numpy(), sub["size"].to_numpy()):
+                    dq.append((int(t), bool(is_sell), float(p), float(q)))
+        except Exception as e:  # noqa: BLE001
+            print("warmup liq error:", e, flush=True)
 
 
 def _book_at(sym: str, ts_ms: int):
@@ -177,6 +200,16 @@ def _window_stats(dq: deque, now_ms: int, win_ms: int):
         else:
             sell += u
     return vol, buy, sell, cnt
+
+
+def _liq_total(dq: deque, now_ms: int, win_ms: int = 30_000) -> float:
+    tot = 0.0
+    cut = now_ms - win_ms
+    for t, _is_sell, p, sz in reversed(dq):
+        if t <= cut:
+            break
+        tot += p * sz
+    return tot
 
 
 def _version_condition(ver: str, feats: dict) -> bool:
@@ -336,7 +369,9 @@ def _tick(now_ms: int) -> None:
         absorption30 = (abs(cvd30) * rel30 / (abs(ret30) + 1.0)
                         if math.isfinite(cvd30) and math.isfinite(rel30) else float("nan"))
         # триггер как в build_scalp_events (без ликвидаций)
+        liq_tot = _liq_total(liq_buf.get(sym, deque()), now_ms, 30_000)
         trigger = ((math.isfinite(rel30) and rel30 > 2.5)
+                   or (liq_tot > 0.0)
                    or (math.isfinite(cvd30) and abs(cvd30) > 0.6)
                    or (math.isfinite(ret30) and abs(ret30) > 10.0))
         if not trigger:
@@ -380,6 +415,17 @@ async def _handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWri
                     try:
                         ts = int(d.get("T") or msg.get("ts") or now_ms)
                         dq.append((ts, d.get("S") == "Buy",
+                                   float(d.get("p")), float(d.get("v"))))
+                    except Exception:  # noqa: BLE001
+                        pass
+            elif topic.startswith("allLiquidation."):
+                sym = topic[len("allLiquidation."):]
+                arr = msg.get("data") or []
+                dq = liq_buf[sym]
+                for d in arr:
+                    try:
+                        ts = int(d.get("T") or msg.get("ts") or now_ms)
+                        dq.append((ts, d.get("S") == "Sell",
                                    float(d.get("p")), float(d.get("v"))))
                     except Exception:  # noqa: BLE001
                         pass

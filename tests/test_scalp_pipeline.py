@@ -276,3 +276,6 @@ def test_ws_live_helpers():
     assert mod._version_condition("v4", f2)
     assert mod._version_condition("v5", f2)
     assert mod._version_condition("v6", f2)
+    from collections import deque
+    assert mod._liq_total(deque([(1000, True, 100.0, 2.0)]), 2000, 30_000) == 200.0
+    assert mod._liq_total(deque([(1000, True, 100.0, 2.0)]), 40_000, 30_000) == 0.0

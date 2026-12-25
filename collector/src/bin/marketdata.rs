@@ -406,7 +406,7 @@ async fn ws_run(stream: Stream, url: &str, syms: &Arc<Vec<String>>, tx: &mpsc::S
                     }
                     if v.get("topic").is_none() { continue; }
                     if let Some((sym, rows)) = parse_message(stream, &v) {
-                        if stream == Stream::Trades {
+                        if matches!(stream, Stream::Trades | Stream::Liquidation) {
                             if let Some(emitter) = live {
                                 emitter.emit(t.as_str().to_string());
                             }
@@ -991,7 +991,8 @@ async fn main() -> Result<()> {
     {
         let tx = tx.clone();
         let syms = syms.clone();
-        tokio::spawn(async move { ws_loop(Stream::Liquidation, syms, tx, None).await });
+        let live = Some(live.clone());
+        tokio::spawn(async move { ws_loop(Stream::Liquidation, syms, tx, live).await });
     }
 
     // Futures + Ratio — REST polling
