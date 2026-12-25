@@ -252,3 +252,27 @@ def test_execution_variants_exit_inside_spread():
                             exit_inside_ticks=1)
     assert r["entry_filled"] and r["exit_mode"] == "maker"
     assert r["entry_limit"] == 100.2 and r["exit_limit"] == 100.1
+
+
+def test_ws_live_helpers():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "scalp_ws_live", "scripts/scalp_ws_live.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    from collections import deque
+    dq = deque([(1000, True, 10.0, 1.0), (5000, False, 10.5, 2.0)])
+    vol, buy, sell, cnt = mod._window_stats(dq, 6000, 10_000)
+    assert abs(vol - 31.0) < 1e-9 and abs(buy - 10.0) < 1e-9 and abs(sell - 21.0) < 1e-9
+    f = {"absorption30": 2.0, "spread_bps": 25.0, "rel_vol30": 12.0}
+    assert mod._version_condition("v1", f)
+    assert mod._version_condition("v2", f)
+    assert mod._version_condition("v3", f)
+    assert mod._version_condition("v4", f)
+    assert mod._version_condition("v5", f)
+    assert mod._version_condition("v6", f)
+    f2 = {"absorption30": 0.5, "spread_bps": 25.0, "rel_vol30": 12.0}
+    assert not mod._version_condition("v1", f2)
+    assert mod._version_condition("v4", f2)
+    assert mod._version_condition("v5", f2)
+    assert mod._version_condition("v6", f2)
