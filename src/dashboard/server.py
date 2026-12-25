@@ -59,8 +59,12 @@ def api_scalp_papers():
                 continue
             parsed.append((ts_ms, t))
         parsed.sort(key=lambda x: x[0])
+        total_trades = int(st.get("trade_count") or len(parsed))
         start_ts = int(st.get("start_ts") or 0)
-        if not start_ts:
+        if total_trades > len(parsed) and parsed:
+            # история обрезана до 500 сделок: начинаем с первой сохранённой
+            start_ts = parsed[0][0]
+        elif not start_ts:
             start_ts = parsed[0][0] if parsed else x_max
         pnls = [float(t.get("pnl_usd") or 0.0) for _, t in parsed]
         bal = balance - sum(pnls)

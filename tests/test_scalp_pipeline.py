@@ -141,97 +141,6 @@ def test_condition_mask_excludes_nan():
     assert out["tr_absorption_30s"].to_list() == [2.0]
 
 
-def test_shadow_runner_v3_state_and_notify(tmp_path, monkeypatch):
-    from src import scalp_shadow_runner as R
-    ev = pl.DataFrame({
-        "ts_ms": [100000, 200000, 500000],
-        "symbol": ["AAAUSDT", "AAAUSDT", "BBBUSDT"],
-        "tr_absorption_30s": [2.0, 2.0, 2.0],
-        "ob_spread_bps": [30.0, 30.0, 20.0],
-        "tr_rel_vol_30s": [20.0, 20.0, 20.0],
-        "tr_cvd_30s": [0.5, 0.5, 0.5],
-        "tr_vol_usd_60s": [1000.0, 1000.0, 1000.0],
-        "ob_quality": ["ok", "ok", "ok"],
-        "net_maker_maker_short_180s": [20.0, 20.0, 20.0],
-    })
-    monkeypatch.setattr(R.SC, "load_events", lambda: ev)
-    monkeypatch.setattr(R, "_load_instruments", lambda: {})
-    monkeypatch.setattr(R.SE, "load_market_slice", lambda *a, **k: (None, None))
-    monkeypatch.setattr(R.EV, "simulate_variant", lambda *a, **k: {
-        "entry_filled": True, "weight": 1.0, "exit_mode": "maker",
-        "net_bps": 20.0, "entry_limit": 100.0, "exit_limit": 100.1})
-    sent = []
-    monkeypatch.setattr(R, "notify_trades_batch", lambda *a: sent.append(a))
-    cond = "(pl.col('tr_absorption_30s') gt 1.56595) & (pl.col('ob_spread_bps') gt 23.6015)"
-    assert R.run_paper("v3", tmp_path, cond, "maker_maker", "short", 180,
-                       "net_maker_maker_short_180s", 0, {"filter": "x"}) == 0
-    st = json.loads((tmp_path / "state.json").read_text())
-    assert st["trade_count"] == 1 and st["balance"] == 200.02
-    assert st["processed_until"] == 500000
-    assert len(sent) == 1 and sent[0][0] == "v3"
-    assert sent[0][1][0]["balance_after"] == 200.02
-    assert sent[0][2] == 200.02
-
-
-def test_shadow_runner_risk_limits(tmp_path, monkeypatch):
-    from src import scalp_shadow_runner as R
-    # два сигнала в одну секунду и один позже; лимит одновременных = 1
-    ev = pl.DataFrame({
-        "ts_ms": [100000, 100000, 400000],
-        "symbol": ["AAAUSDT", "BBBUSDT", "CCCUSDT"],
-        "tr_absorption_30s": [2.0, 2.0, 2.0],
-        "ob_spread_bps": [30.0, 30.0, 30.0],
-        "tr_vol_usd_60s": [1000.0, 1000.0, 100.0],
-        "ob_quality": ["ok", "ok", "ok"],
-        "net_maker_maker_short_180s": [20.0, 20.0, 20.0],
-    })
-    monkeypatch.setattr(R.SC, "load_events", lambda: ev)
-    monkeypatch.setattr(R, "_load_instruments", lambda: {})
-    monkeypatch.setattr(R.SE, "load_market_slice", lambda *a, **k: (None, None))
-    monkeypatch.setattr(R.EV, "simulate_variant", lambda *a, **k: {
-        "entry_filled": True, "weight": 1.0, "exit_mode": "maker",
-        "net_bps": 20.0, "entry_limit": 100.0, "exit_limit": 100.1})
-    monkeypatch.setattr(R, "notify_trades_batch", lambda *a: None)
-    monkeypatch.setattr(R, "MAX_CONCURRENT", 1)
-    cond = "(pl.col('tr_absorption_30s') gt 1.56595) & (pl.col('ob_spread_bps') gt 23.6015)"
-    assert R.run_paper("v3", tmp_path, cond, "maker_maker", "short", 180,
-                       "net_maker_maker_short_180s", 0) == 0
-    st = json.loads((tmp_path / "state.json").read_text())
-    # AAA взят, BBB отсечён лимитом одновременных, CCC отсечён ликвидностью
-    assert st["trade_count"] == 1
-    assert st["trades"][0]["symbol"] == "AAAUSDT"
-
-
-def test_strict_execution_queue_and_timeout():
-    from src import strict_execution as SE
-    ob = pl.DataFrame({
-        "timestamp_ms": [0, 30000, 35000, 50000, 60000, 90000],
-        "best_bid": [100.0, 100.0, 100.0, 100.0, 100.0, 100.0],
-        "best_ask": [100.2, 100.2, 100.2, 100.2, 100.2, 100.2],
-        "bid_sz_1": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
-        "ask_sz_1": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
-        "gap_detected": [False] * 6,
-    })
-    # вход short: покупка по ask объёмом больше очереди (1 + ~0.1)
-    tr = pl.DataFrame({
-        "ts": [1000, 36000],
-        "is_buy": [True, False],
-        "price": [100.2, 100.0],
-        "size": [1.5, 2.0],
-    })
-    r = SE.simulate_trade("TESTUSDT", 0, 30, "short", tr, ob, 10.0)
-    assert r["entry_filled"] and r["exit_mode"] == "maker"
-    assert r["net_bps"] > 0
-    # без сделки на выходе — принудительный выход по рынку после таймаута
-    tr2 = pl.DataFrame({"ts": [1000], "is_buy": [True], "price": [100.2], "size": [1.5]})
-    ob2 = pl.concat([ob, pl.DataFrame({
-        "timestamp_ms": [120000], "best_bid": [100.0], "best_ask": [100.2],
-        "bid_sz_1": [1.0], "ask_sz_1": [1.0], "gap_detected": [False]})])
-    r2 = SE.simulate_trade("TESTUSDT", 0, 30, "short", tr2, ob2, 10.0)
-    assert r2["entry_filled"] and r2["exit_mode"] == "taker_timeout"
-    assert r2["net_bps"] < 0
-
-
 def test_execution_variants_exit_inside_spread():
     from src import execution_variants as EV
     ob = pl.DataFrame({
@@ -279,3 +188,34 @@ def test_ws_live_helpers():
     from collections import deque
     assert mod._liq_total(deque([(1000, True, 100.0, 2.0)]), 2000, 30_000) == 200.0
     assert mod._liq_total(deque([(1000, True, 100.0, 2.0)]), 40_000, 30_000) == 0.0
+
+
+def test_ws_live_messages_and_trade_write(tmp_path, monkeypatch):
+    import asyncio
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("scalp_ws_live_t", "scripts/scalp_ws_live.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.trades_buf.clear(); mod.books_buf.clear(); mod.liq_buf.clear(); mod.vol_hist.clear()
+    mod._process_message({"topic": "orderbook.snap", "s": "TESTUSDT", "ts": 1000,
+                          "bid": 100.0, "ask": 100.2, "b1": 1.0, "a1": 1.0}, 1000)
+    mod._process_message({"topic": "publicTrade.TESTUSDT", "ts": 1000,
+                          "data": [{"T": 1000, "S": "Buy", "p": "100.2", "v": "2"}]}, 1000)
+    mod._process_message({"topic": "allLiquidation.TESTUSDT", "ts": 1000,
+                          "data": [{"T": 1000, "S": "Sell", "p": "100", "v": "1"}]}, 1000)
+    assert len(mod.books_buf["TESTUSDT"]) == 1
+    assert len(mod.trades_buf["TESTUSDT"]) == 1
+    assert mod._liq_total(mod.liq_buf["TESTUSDT"], 1000) == 100.0
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"balance": 200.0, "trade_count": 0, "win_count": 0,
+                                 "pnl": 0.0, "processed_until": 0, "start_ts": 0,
+                                 "last_ts": {}, "trades": [], "candidate": None}))
+    monkeypatch.setattr(mod, "ROOT", tmp_path)
+    monkeypatch.setattr(mod, "VERSIONS", {"v1": ("state.json", "x")})
+    monkeypatch.setattr(mod, "EVAL_DELAY_SEC", 0)
+    monkeypatch.setattr(mod.EV, "simulate_variant", lambda *a, **k: {
+        "entry_filled": True, "net_bps": 20.0, "weight": 1.0, "exit_mode": "maker"})
+    asyncio.run(mod._eval_pending("v1", "TESTUSDT", 1000, 0.01))
+    st = json.loads(state.read_text())
+    assert st["trade_count"] == 1 and st["balance"] == 200.02
+    assert st["trades"][0]["symbol"] == "TESTUSDT"

@@ -28,49 +28,57 @@ import polars as pl
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from config.settings import DATA, MARKET_DATA_DIR  # noqa: E402
+from config.settings import DATA, MARKET_DATA_DIR, load_toml  # noqa: E402
 from src import execution_variants as EV  # noqa: E402
 from src import scalp_screen as SC  # noqa: E402
+from src import strict_execution as SE  # noqa: E402
 from src.instrument_info import can_trade_usd, get_instruments  # noqa: E402
-from src.scalp_shadow_runner import (  # noqa: E402
-    ALLOW_PARTIAL, DAILY_LOSS_PCT, EXIT_INSIDE_TICKS, MAX_CONCURRENT,
-    MAX_EXTRA_EXIT_STAGES, MAX_QUEUE_RATIO, MIN_TURNOVER_60S, REQUIRE_OB_OK,
-    SIZE_USD, SPREAD_AWARE_TIMEOUT, TAKER_MAX_SPREAD_BPS,
-)
 
 SOCKET_PATH = os.environ.get("SCALP_LIVE_SOCK", "/tmp/scalp_live.sock")
+PENDING_FILE = ROOT / "data" / "paper" / "live_pending.json"
 GRID_SEC = 5
 HORIZON_SEC = 180
 EVAL_DELAY_SEC = 300       # ждём завершения входа+выхода (с запасом)
 BUF_KEEP_MS = 600_000      # храним сделки/стакан 10 минут
 VOL_HIST = 360             # 30 минут по 5с
 
-VERSIONS = {
-    "v1": ("data/paper/scalp_shadow/state.json",
-           "(pl.col('tr_absorption_30s') gt 1.56595) & (pl.col('ob_spread_bps') gt 19.9667)"),
-    "v2": ("data/paper/scalp_shadow_v2/state.json",
-           "(pl.col('tr_absorption_30s') gt 1.56595) & (pl.col('ob_spread_bps') gt 19.9667) & "
-           "(pl.col('tr_rel_vol_30s') gt 10.387514)"),
-    "v3": ("data/paper/scalp_shadow_v3/state.json",
-           "(pl.col('tr_absorption_30s') gt 1.56595) & (pl.col('ob_spread_bps') gt 23.6015)"),
-    "v4": ("data/paper/scalp_shadow_v4/state.json",
-           "pl.col('ob_spread_bps') gt 20.3459"),
-    "v5": ("data/paper/scalp_shadow_v5/state.json",
-           "(pl.col('tr_absorption_30s') gt 0.369415) & (pl.col('ob_spread_bps') gt 19.9667)"),
-    "v6": ("data/paper/scalp_shadow_v6/state.json",
-           "(pl.col('tr_absorption_30s') gt 0.369415) & (pl.col('ob_spread_bps') gt 23.6015)"),
-}
+EXEC = SC.CFG.get("execution", {})
+RISK = SC.CFG.get("risk", {})
+SIZE_USD = float(EXEC.get("order_usd", 10.0))
+EXIT_INSIDE_TICKS = int(EXEC.get("exit_inside_ticks", 1))
+SPREAD_AWARE_TIMEOUT = bool(EXEC.get("spread_aware_timeout", True))
+TAKER_MAX_SPREAD_BPS = float(EXEC.get("taker_max_spread_bps", 40.0))
+MAX_EXTRA_EXIT_STAGES = int(EXEC.get("max_extra_exit_stages", 2))
+MAX_QUEUE_RATIO = float(EXEC.get("max_queue_ratio", 1.0))
+ALLOW_PARTIAL = bool(EXEC.get("allow_partial", True))
+MAX_CONCURRENT = int(RISK.get("max_concurrent_positions", 5))
+DAILY_LOSS_PCT = float(RISK.get("daily_loss_limit_pct", 1.0))
+MIN_TURNOVER_60S = float(RISK.get("min_turnover_usd_60s", 500.0))
+
+_VERSIONS_CFG = load_toml("scalp_paper_versions.toml").get("versions", {})
+VERSIONS = {v: (cfg["state"], cfg["condition"]) for v, cfg in _VERSIONS_CFG.items()}
 
 trades_buf: dict[str, deque] = defaultdict(deque)
 books_buf: dict[str, deque] = defaultdict(deque)
 liq_buf: dict[str, deque] = defaultdict(deque)
-last_book: dict[str, tuple[int, float, float, float, float]] = {}
 vol_hist: dict[str, deque] = defaultdict(lambda: deque(maxlen=VOL_HIST))
 last_event_ts: dict[str, int] = {}
 last_signal_ts: dict[tuple[str, str], int] = {}
 pending_count: dict[str, int] = defaultdict(int)
 state_locks = {v: asyncio.Lock() for v in VERSIONS}
 instruments: dict = {}
+pending_items: dict[tuple[str, str, int], dict] = {}
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
+def _save_pending() -> None:
+    PENDING_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(PENDING_FILE, json.dumps(list(pending_items.values()), ensure_ascii=False))
 
 
 def _parse_ts(v) -> int:
@@ -288,7 +296,7 @@ async def _apply_trade(ver: str, sym: str, ts_ms: int, res: dict, tick: float) -
         lt = dict(st.get("last_ts") or {})
         lt[sym] = ts_ms
         st["last_ts"] = lt
-        path.write_text(json.dumps(st, ensure_ascii=False, indent=1))
+        _atomic_write(path, json.dumps(st, ensure_ascii=False, indent=1))
         with open(path.parent / "trades.jsonl", "a") as f:
             f.write(json.dumps(tr, ensure_ascii=False) + "\n")
 
@@ -303,15 +311,19 @@ async def _eval_pending(ver: str, sym: str, ts_ms: int, tick: float) -> None:
         ob_list = [(t, bid, ask, b1, a1) for (t, bid, ask, b1, a1) in list(books_buf.get(sym, []))
                    if ts_ms - 2000 <= t <= ts_ms + EVAL_DELAY_SEC * 1000 + 5000]
         if not tr_list or not ob_list:
-            return
-        tr_df = pl.DataFrame({
-            "ts": [x[0] for x in tr_list], "is_buy": [x[1] for x in tr_list],
-            "price": [x[2] for x in tr_list], "size": [x[3] for x in tr_list]})
-        ob_df = pl.DataFrame({
-            "timestamp_ms": [x[0] for x in ob_list],
-            "best_bid": [x[1] for x in ob_list], "best_ask": [x[2] for x in ob_list],
-            "bid_sz_1": [x[3] for x in ob_list], "ask_sz_1": [x[4] for x in ob_list],
-            "gap_detected": [False] * len(ob_list)})
+            # после рестарта/потери буфера — читаем сырые parquet за этот день
+            tr_df, ob_df = SE.load_market_slice(sym, SE.dates_for_ts(ts_ms))
+            if tr_df is None or ob_df is None:
+                return
+        else:
+            tr_df = pl.DataFrame({
+                "ts": [x[0] for x in tr_list], "is_buy": [x[1] for x in tr_list],
+                "price": [x[2] for x in tr_list], "size": [x[3] for x in tr_list]})
+            ob_df = pl.DataFrame({
+                "timestamp_ms": [x[0] for x in ob_list],
+                "best_bid": [x[1] for x in ob_list], "best_ask": [x[2] for x in ob_list],
+                "bid_sz_1": [x[3] for x in ob_list], "ask_sz_1": [x[4] for x in ob_list],
+                "gap_detected": [False] * len(ob_list)})
         res = EV.simulate_variant(
             sym, ts_ms, HORIZON_SEC, "short", tr_df, ob_df, tick=tick,
             entry_inside_ticks=0, exit_inside_ticks=EXIT_INSIDE_TICKS,
@@ -324,50 +336,67 @@ async def _eval_pending(ver: str, sym: str, ts_ms: int, tick: float) -> None:
             await _apply_trade(ver, sym, ts_ms, res, tick)
     except Exception as e:  # noqa: BLE001
         print(f"pending eval error {ver} {sym}: {e}", flush=True)
+
+
+async def _run_pending(item: dict) -> None:
+    ver, sym, ts_ms, tick = item["version"], item["symbol"], int(item["ts_ms"]), float(item["tick"])
+    key = (ver, sym, ts_ms)
+    try:
+        await _eval_pending(ver, sym, ts_ms, tick)
     finally:
+        pending_items.pop(key, None)
         pending_count[ver] = max(0, pending_count[ver] - 1)
+        _save_pending()
 
 
 def _on_signal(ver: str, sym: str, ts_ms: int, tick: float) -> None:
     if not _risk_ok(ver, sym, ts_ms):
         return
+    key = (ver, sym, ts_ms)
+    if key in pending_items:
+        return
+    item = {"version": ver, "symbol": sym, "ts_ms": ts_ms, "tick": tick}
+    pending_items[key] = item
     last_signal_ts[(ver, sym)] = ts_ms
     pending_count[ver] += 1
-    asyncio.create_task(_eval_pending(ver, sym, ts_ms, tick))
+    _save_pending()
+    asyncio.create_task(_run_pending(item))
 
 
 def _tick(now_ms: int) -> None:
-    for sym, tb in list(trades_buf.items()):
-        if not tb:
-            continue
-        bb = books_buf.get(sym)
-        if not bb:
-            continue
+    syms = set(trades_buf) | set(books_buf) | set(liq_buf)
+    for sym in list(syms):
         _prune(sym, now_ms)
+        tb = trades_buf.get(sym)
         book = _book_at(sym, now_ms)
         if book is None:
+            # всё равно двигаем историю оборота, чтобы не было дыр
+            vol30 = _window_stats(tb, now_ms, 30_000)[0] if tb else 0.0
+            vol_hist[sym].append(vol30)
             continue
         bts, bid, ask, b1, a1 = book
         mid = (bid + ask) / 2.0
         if mid <= 0:
+            vol_hist[sym].append(0.0)
             continue
-        spread_bps = (ask - bid) / mid * 1e4
-        vol10, _, _, _ = _window_stats(tb, now_ms, 10_000)
-        vol30, buy30, sell30, _ = _window_stats(tb, now_ms, 30_000)
-        vol60, _, _, _ = _window_stats(tb, now_ms, 60_000)
+        vol30, buy30, sell30, _ = (_window_stats(tb, now_ms, 30_000) if tb
+                                   else (0.0, 0.0, 0.0, 0))
+        h = vol_hist[sym]
+        med30 = statistics.median(h) if len(h) >= 36 else float("nan")
+        h.append(vol30)
+        if not tb:
+            continue
         last_px = _last_price_before(tb, now_ms)
         px30 = _last_price_before(tb, now_ms - 30_000)
         if last_px is None or px30 is None or px30 <= 0:
             continue
+        spread_bps = (ask - bid) / mid * 1e4
         cvd30 = (buy30 - sell30) / vol30 if vol30 > 0 else float("nan")
         ret30 = (last_px / px30 - 1.0) * 1e4
-        h = vol_hist[sym]
-        med30 = statistics.median(h) if len(h) >= 36 else float("nan")
         rel30 = vol30 / med30 if med30 and med30 > 0 else float("nan")
-        h.append(vol30)
         absorption30 = (abs(cvd30) * rel30 / (abs(ret30) + 1.0)
                         if math.isfinite(cvd30) and math.isfinite(rel30) else float("nan"))
-        # триггер как в build_scalp_events (без ликвидаций)
+        vol60 = _window_stats(tb, now_ms, 60_000)[0]
         liq_tot = _liq_total(liq_buf.get(sym, deque()), now_ms, 30_000)
         trigger = ((math.isfinite(rel30) and rel30 > 2.5)
                    or (liq_tot > 0.0)
@@ -383,14 +412,53 @@ def _tick(now_ms: int) -> None:
         feats = {"absorption30": absorption30, "spread_bps": spread_bps,
                  "rel_vol30": rel30}
         info = instruments.get(sym)
-        if info is not None:
-            ok, _ = can_trade_usd(sym, mid, SIZE_USD, instruments)
-            if not ok:
-                continue
-        tick = float(info.get("tick_size") or 0.0) if info else 0.0
+        if not info or info.get("status") != "Trading":
+            continue
+        ok, _ = can_trade_usd(sym, mid, SIZE_USD, instruments)
+        if not ok:
+            continue
+        tick = float(info.get("tick_size") or 0.0)
         for ver in VERSIONS:
             if _version_condition(ver, feats):
                 _on_signal(ver, sym, now_ms, tick)
+
+
+def _process_message(msg: dict, now_ms: int) -> None:
+    topic = msg.get("topic", "")
+    if topic.startswith("publicTrade."):
+        sym = topic[len("publicTrade."):]
+        arr = msg.get("data") or []
+        dq = trades_buf[sym]
+        for d in arr:
+            try:
+                ts = int(d.get("T") or msg.get("ts") or now_ms)
+                dq.append((ts, d.get("S") == "Buy",
+                           float(d.get("p")), float(d.get("v"))))
+            except Exception:  # noqa: BLE001
+                pass
+    elif topic.startswith("allLiquidation."):
+        sym = topic[len("allLiquidation."):]
+        arr = msg.get("data") or []
+        dq = liq_buf[sym]
+        for d in arr:
+            try:
+                ts = int(d.get("T") or msg.get("ts") or now_ms)
+                dq.append((ts, d.get("S") == "Sell",
+                           float(d.get("p")), float(d.get("v"))))
+            except Exception:  # noqa: BLE001
+                pass
+    elif topic == "orderbook.snap":
+        sym = msg.get("s")
+        if not sym:
+            return
+        try:
+            ts = int(msg["ts"]); bid = float(msg["bid"]); ask = float(msg["ask"])
+            b1 = float(msg.get("b1") or 0.0); a1 = float(msg.get("a1") or 0.0)
+        except Exception:  # noqa: BLE001
+            return
+        if bid <= 0 or ask <= 0 or ask < bid:
+            return
+        books_buf[sym].append((ts, bid, ask, b1, a1))
 
 
 async def _handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -404,44 +472,10 @@ async def _handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWri
                 msg = json.loads(line)
             except Exception:  # noqa: BLE001
                 continue
-            topic = msg.get("topic", "")
-            now_ms = int(time.time() * 1000)
-            if topic.startswith("publicTrade."):
-                sym = topic[len("publicTrade."):]
-                arr = msg.get("data") or []
-                dq = trades_buf[sym]
-                for d in arr:
-                    try:
-                        ts = int(d.get("T") or msg.get("ts") or now_ms)
-                        dq.append((ts, d.get("S") == "Buy",
-                                   float(d.get("p")), float(d.get("v"))))
-                    except Exception:  # noqa: BLE001
-                        pass
-            elif topic.startswith("allLiquidation."):
-                sym = topic[len("allLiquidation."):]
-                arr = msg.get("data") or []
-                dq = liq_buf[sym]
-                for d in arr:
-                    try:
-                        ts = int(d.get("T") or msg.get("ts") or now_ms)
-                        dq.append((ts, d.get("S") == "Sell",
-                                   float(d.get("p")), float(d.get("v"))))
-                    except Exception:  # noqa: BLE001
-                        pass
-            elif topic == "orderbook.snap":
-                sym = msg.get("s")
-                if not sym:
-                    continue
-                try:
-                    ts = int(msg["ts"]); bid = float(msg["bid"]); ask = float(msg["ask"])
-                    b1 = float(msg.get("b1") or 0.0); a1 = float(msg.get("a1") or 0.0)
-                except Exception:  # noqa: BLE001
-                    continue
-                if bid <= 0 or ask <= 0 or ask < bid:
-                    continue
-                item = (ts, bid, ask, b1, a1)
-                books_buf[sym].append(item)
-                last_book[sym] = item
+            try:
+                _process_message(msg, int(time.time() * 1000))
+            except Exception as e:  # noqa: BLE001
+                print("message error:", e, flush=True)
     except Exception as e:  # noqa: BLE001
         print("client error:", e, flush=True)
     finally:
@@ -460,7 +494,7 @@ async def _tick_loop() -> None:
         await asyncio.sleep(max(0.0, (next_ms - now_ms) / 1000.0))
         t0 = time.time()
         try:
-            _tick(int(time.time() * 1000))
+            _tick(next_ms)
         except Exception as e:  # noqa: BLE001
             print("tick error:", e, flush=True)
         dt = time.time() - t0
@@ -479,6 +513,25 @@ async def main() -> int:
     except Exception:  # noqa: BLE001
         instruments = {}
     _warmup(int(time.time() * 1000))
+    # восстановить ожидающие сигналы после рестарта
+    try:
+        saved = json.loads(PENDING_FILE.read_text()) if PENDING_FILE.exists() else []
+    except Exception:  # noqa: BLE001
+        saved = []
+    now_ms = int(time.time() * 1000)
+    for item in saved:
+        try:
+            ver = item["version"]; sym = item["symbol"]; ts_ms = int(item["ts_ms"])
+            key = (ver, sym, ts_ms)
+            if ver not in VERSIONS or key in pending_items:
+                continue
+            pending_items[key] = item
+            pending_count[ver] += 1
+            asyncio.create_task(_run_pending(item))
+        except Exception:  # noqa: BLE001
+            pass
+    if pending_items:
+        print(f"restored pending: {len(pending_items)}", flush=True)
     sock = Path(SOCKET_PATH)
     if sock.exists():
         try:

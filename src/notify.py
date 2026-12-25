@@ -6,10 +6,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
 from collections import Counter
 
-from config.settings import NTFY_TOPIC, NTFY_SERVER
+from config.settings import NTFY_TOPIC, NTFY_SERVER, ROOT
 
 logger = logging.getLogger(__name__)
 
@@ -37,10 +40,39 @@ def _ru(counts: Counter, table: dict[str, str]) -> str:
     return "; ".join(parts) if parts else "—"
 
 
+_BUDGET_FILE = ROOT / "data" / "notify_budget.json"
+_DAILY_LIMIT = int(os.environ.get("NOTIFY_DAILY_LIMIT", "200"))
+
+
+def _budget_read() -> tuple[str, int]:
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    try:
+        d = json.loads(_BUDGET_FILE.read_text())
+        if d.get("date") == today:
+            return today, int(d.get("count") or 0)
+    except (OSError, ValueError):
+        pass
+    return today, 0
+
+
+def _budget_bump(today: str, count: int) -> None:
+    try:
+        _BUDGET_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _BUDGET_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({"date": today, "count": count}))
+        os.replace(tmp, _BUDGET_FILE)
+    except OSError:
+        pass
+
+
 def notify(title: str, message: str, tags: str = "") -> bool:
     """Отправка в ntfy (JSON-тело: UTF-8, без заголовков). True при успехе."""
     if not NTFY_TOPIC:
         logger.info("[ntfy отключён: NTFY_TOPIC не задан] %s: %s", title, message)
+        return False
+    today, count = _budget_read()
+    if count >= _DAILY_LIMIT:
+        logger.warning("ntfy daily budget reached (%d/%d)", count, _DAILY_LIMIT)
         return False
     payload = json.dumps({"topic": NTFY_TOPIC, "title": title[:200],
                           "message": message, "tags": tags.split()}).encode("utf-8")
@@ -49,7 +81,10 @@ def notify(title: str, message: str, tags: str = "") -> bool:
         headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
-            return resp.status == 200
+            ok = resp.status == 200
+            if ok:
+                _budget_bump(today, count + 1)
+            return ok
     except Exception as e:
         logger.warning("ntfy error: %s", e)
         return False

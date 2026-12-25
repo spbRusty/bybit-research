@@ -1,0 +1,24 @@
+# Единый источник правил 6 бумажных версий (используется live WS-движком).
+[versions.v1]
+state = "data/paper/scalp_shadow/state.json"
+condition = "(pl.col('tr_absorption_30s') gt 1.56595) & (pl.col('ob_spread_bps') gt 19.9667)"
+
+[versions.v2]
+state = "data/paper/scalp_shadow_v2/state.json"
+condition = "(pl.col('tr_absorption_30s') gt 1.56595) & (pl.col('ob_spread_bps') gt 19.9667) & (pl.col('tr_rel_vol_30s') gt 10.387514)"
+
+[versions.v3]
+state = "data/paper/scalp_shadow_v3/state.json"
+condition = "(pl.col('tr_absorption_30s') gt 1.56595) & (pl.col('ob_spread_bps') gt 23.6015)"
+
+[versions.v4]
+state = "data/paper/scalp_shadow_v4/state.json"
+condition = "pl.col('ob_spread_bps') gt 20.3459"
+
+[versions.v5]
+state = "data/paper/scalp_shadow_v5/state.json"
+condition = "(pl.col('tr_absorption_30s') gt 0.369415) & (pl.col('ob_spread_bps') gt 19.9667)"
+
+[versions.v6]
+state = "data/paper/scalp_shadow_v6/state.json"
+condition = "(pl.col('tr_absorption_30s') gt 0.369415) & (pl.col('ob_spread_bps') gt 23.6015)"
