@@ -36,3 +36,14 @@ max_symbol_concentration = 0.5
 discovery_share = 0.6
 validation_share = 0.2
 purge_minutes = 10
+
+[execution]
+order_usd = 10.0          # размер бумажной сделки
+entry_queue_aware = true  # учитывать очередь/объём на уровне при входе
+exit_wait_sec = 15        # ждать лимитный выход, потом выходить по рынку
+
+[risk]
+max_concurrent_positions = 5  # максимум одновременно открытых позиций на версию
+daily_loss_limit_pct = 1.0    # дневной стоп-лосс, % от баланса на начало дня
+min_turnover_usd_60s = 500.0  # фильтр минимальной ликвидности монеты
+require_ob_quality_ok = true  # торговать только при ok-качестве стакана

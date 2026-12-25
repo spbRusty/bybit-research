@@ -1,0 +1,12 @@
+ЧЕСТНАЯ ПРОВЕРКА ИСПОЛНЕНИЯ (очередь/объём на входе, лимитный выход или тейкер по таймауту)
+Форвард с 24.12 16:15 МСК; размер сделки $10; сырые сделки + восстановленный стакан
+
+v1                     n= 44 | old: mean= +0.73бп pnl=+0.03$ | strict: filled= 15 (  34%) unfilled= 28 nostrictdata= 1 | exit maker=  3 taker= 12 | strict mean=-31.19бп win=  20% pnl=-0.47$
+v2                     n= 28 | old: mean= +8.18бп pnl=+0.23$ | strict: filled= 13 (  46%) unfilled= 14 nostrictdata= 1 | exit maker=  3 taker= 10 | strict mean=-28.37бп win=  23% pnl=-0.37$
+v3                     n= 23 | old: mean=+14.88бп pnl=+0.34$ | strict: filled=  8 (  35%) unfilled= 14 nostrictdata= 1 | exit maker=  0 taker=  8 | strict mean=+11.89бп win=  38% pnl=+0.10$
+v4                     n=0
+v5                     n= 80 | old: mean=+12.81бп pnl=+1.02$ | strict: filled= 22 (  28%) unfilled= 56 nostrictdata= 2 | exit maker=  4 taker= 18 | strict mean=-19.48бп win=  27% pnl=-0.43$
+v6                     n= 49 | old: mean=+21.84бп pnl=+1.07$ | strict: filled= 13 (  27%) unfilled= 34 nostrictdata= 2 | exit maker=  1 taker= 12 | strict mean=+14.90бп win=  46% pnl=+0.19$
+старое правило 30с     n=253 | old: mean= +7.62бп pnl=+1.93$ | strict: filled= 69 (  27%) unfilled=164 nostrictdata=20 | exit maker= 15 taker= 54 | strict mean=-25.32бп win=  17% pnl=-1.75$
+
+ИТОГО все              n=477 | old: mean= +9.70бп pnl=+4.63$ | strict: filled=140 (  29%) unfilled=310 nostrictdata=27 | exit maker= 26 taker=114 | strict mean=-19.46бп win=  24% pnl=-2.72$

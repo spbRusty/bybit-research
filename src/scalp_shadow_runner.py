@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,6 +20,19 @@ from src import scalp_screen as SC  # noqa: E402
 START_BALANCE = 500.0
 SIZE_USD = 10.0
 TRADE_LOG_KEEP = 500
+RISK = SC.CFG.get("risk", {})
+MAX_CONCURRENT = int(RISK.get("max_concurrent_positions", 5))
+DAILY_LOSS_PCT = float(RISK.get("daily_loss_limit_pct", 1.0))
+MIN_TURNOVER_60S = float(RISK.get("min_turnover_usd_60s", 500.0))
+REQUIRE_OB_OK = bool(RISK.get("require_ob_quality_ok", True))
+
+
+def _load_instruments() -> dict:
+    try:
+        from src.instrument_info import get_instruments
+        return get_instruments()
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 _MSG_LIMIT = 3000  # байт: оставляем запас до лимита ntfy 4096
@@ -102,7 +116,7 @@ def run_paper(version: str, state_dir: Path, condition: str, model: str,
     try:
         sub = (SC.condition_mask(ev, condition)
                .filter(pl.col(target_col).is_finite())
-               .sort(["symbol", "ts_ms"]))
+               .sort(["ts_ms", "symbol"]))
     except Exception as e:  # noqa: BLE001
         print(f"{version}: bad condition: {e}", flush=True)
         return 0
@@ -110,9 +124,57 @@ def run_paper(version: str, state_dir: Path, condition: str, model: str,
     last_ts = {k: int(v) for k, v in (st.get("last_ts") or {}).items()}
     new_trades = []
     max_seen = max(watermark, int(ev["ts_ms"].max()))
+    state_trades = list(st.get("trades") or [])
+    def _tms(t: dict) -> int:
+        return int(datetime.fromisoformat(t["ts"]).timestamp() * 1000)
+    horizon_ms = horizon_sec * 1000
+    first_new_ts = int(sub["ts_ms"].min()) if sub.height else 0
+    active: list[int] = []
+    for t in state_trades:
+        expiry = _tms(t) + int(t.get("horizon_sec", horizon_sec)) * 1000
+        if expiry > first_new_ts:
+            active.append(expiry)
+    instruments = _load_instruments()
+    cur_day = None
+    day_start_balance = 0.0
+    day_pnl = 0.0
+    skipped = {"stop": 0, "liquidity": 0, "quality": 0,
+               "instrument": 0, "concurrent": 0}
     for row in sub.iter_rows(named=True):
         ts = int(row["ts_ms"]); sim = row["symbol"]
         if ts - int(last_ts.get(sim, -10**18)) < cooldown_ms:
+            continue
+        liq = row.get("tr_vol_usd_60s")
+        if liq is None or not math.isfinite(float(liq)) or float(liq) < MIN_TURNOVER_60S:
+            skipped["liquidity"] += 1
+            continue
+        if REQUIRE_OB_OK and row.get("ob_quality") != "ok":
+            skipped["quality"] += 1
+            continue
+        if instruments:
+            info = instruments.get(sim)
+            if (not info or info.get("status") != "Trading"
+                    or float(info.get("min_notional") or 0.0) > SIZE_USD):
+                skipped["instrument"] += 1
+                continue
+        day = ts // 86_400_000
+        if cur_day != day:
+            if cur_day is None:
+                existing_today = sum(float(t.get("pnl_usd") or 0.0)
+                                     for t in state_trades
+                                     if _tms(t) // 86_400_000 == day)
+                day_start_balance = float(st["balance"]) - existing_today
+                day_pnl = existing_today
+            else:
+                day_start_balance = float(st["balance"])
+                day_pnl = 0.0
+            cur_day = day
+        if day_pnl <= -(DAILY_LOSS_PCT / 100.0) * day_start_balance - 1e-12:
+            skipped["stop"] += 1
+            continue
+        active = [e for e in active if e > ts]
+        if len(active) >= MAX_CONCURRENT:
+            skipped["concurrent"] += 1
             continue
         net_bps = float(row[target_col])
         pnl = SIZE_USD * net_bps / 1e4
@@ -121,6 +183,8 @@ def run_paper(version: str, state_dir: Path, condition: str, model: str,
         st["pnl"] = round(st["pnl"] + pnl, 4)
         st["trade_count"] += 1
         st["win_count"] += int(net_bps > 0)
+        day_pnl += pnl
+        active.append(ts + horizon_ms)
         tr = {"ts": datetime.fromtimestamp(ts / 1000, tz=timezone.utc).isoformat(),
               "symbol": sim, "model": model, "side": side,
               "horizon_sec": horizon_sec, "net_bps": round(net_bps, 3),
@@ -138,6 +202,6 @@ def run_paper(version: str, state_dir: Path, condition: str, model: str,
         notify_trades_batch(version, new_trades, st["balance"],
                             st["trade_count"], st["win_count"])
     print(f"{version}: processed {len(new_trades)} trades; balance "
-          f"{st['balance']:.2f}; total {st['trade_count']}, win {st['win_count']}",
-          flush=True)
+          f"{st['balance']:.2f}; total {st['trade_count']}, win {st['win_count']}"
+          + (f"; skipped {skipped}" if any(skipped.values()) else ""), flush=True)
     return 0

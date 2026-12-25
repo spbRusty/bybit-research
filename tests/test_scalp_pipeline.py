@@ -150,9 +150,12 @@ def test_shadow_runner_v3_state_and_notify(tmp_path, monkeypatch):
         "ob_spread_bps": [30.0, 30.0, 20.0],
         "tr_rel_vol_30s": [20.0, 20.0, 20.0],
         "tr_cvd_30s": [0.5, 0.5, 0.5],
+        "tr_vol_usd_60s": [1000.0, 1000.0, 1000.0],
+        "ob_quality": ["ok", "ok", "ok"],
         "net_maker_maker_short_180s": [20.0, 20.0, 20.0],
     })
     monkeypatch.setattr(R.SC, "load_events", lambda: ev)
+    monkeypatch.setattr(R, "_load_instruments", lambda: {})
     sent = []
     monkeypatch.setattr(R, "notify_trades_batch", lambda *a: sent.append(a))
     cond = "(pl.col('tr_absorption_30s') gt 1.56595) & (pl.col('ob_spread_bps') gt 23.6015)"
@@ -164,3 +167,58 @@ def test_shadow_runner_v3_state_and_notify(tmp_path, monkeypatch):
     assert len(sent) == 1 and sent[0][0] == "v3"
     assert sent[0][1][0]["balance_after"] == 500.02
     assert sent[0][2] == 500.02
+
+
+def test_shadow_runner_risk_limits(tmp_path, monkeypatch):
+    from src import scalp_shadow_runner as R
+    # два сигнала в одну секунду и один позже; лимит одновременных = 1
+    ev = pl.DataFrame({
+        "ts_ms": [100000, 100000, 400000],
+        "symbol": ["AAAUSDT", "BBBUSDT", "CCCUSDT"],
+        "tr_absorption_30s": [2.0, 2.0, 2.0],
+        "ob_spread_bps": [30.0, 30.0, 30.0],
+        "tr_vol_usd_60s": [1000.0, 1000.0, 100.0],
+        "ob_quality": ["ok", "ok", "ok"],
+        "net_maker_maker_short_180s": [20.0, 20.0, 20.0],
+    })
+    monkeypatch.setattr(R.SC, "load_events", lambda: ev)
+    monkeypatch.setattr(R, "_load_instruments", lambda: {})
+    monkeypatch.setattr(R, "notify_trades_batch", lambda *a: None)
+    monkeypatch.setattr(R, "MAX_CONCURRENT", 1)
+    cond = "(pl.col('tr_absorption_30s') gt 1.56595) & (pl.col('ob_spread_bps') gt 23.6015)"
+    assert R.run_paper("v3", tmp_path, cond, "maker_maker", "short", 180,
+                       "net_maker_maker_short_180s", 0) == 0
+    st = json.loads((tmp_path / "state.json").read_text())
+    # AAA взят, BBB отсечён лимитом одновременных, CCC отсечён ликвидностью
+    assert st["trade_count"] == 1
+    assert st["trades"][0]["symbol"] == "AAAUSDT"
+
+
+def test_strict_execution_queue_and_timeout():
+    from src import strict_execution as SE
+    ob = pl.DataFrame({
+        "timestamp_ms": [0, 30000, 35000, 50000, 60000, 90000],
+        "best_bid": [100.0, 100.0, 100.0, 100.0, 100.0, 100.0],
+        "best_ask": [100.2, 100.2, 100.2, 100.2, 100.2, 100.2],
+        "bid_sz_1": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        "ask_sz_1": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        "gap_detected": [False] * 6,
+    })
+    # вход short: покупка по ask объёмом больше очереди (1 + ~0.1)
+    tr = pl.DataFrame({
+        "ts": [1000, 36000],
+        "is_buy": [True, False],
+        "price": [100.2, 100.0],
+        "size": [1.5, 2.0],
+    })
+    r = SE.simulate_trade("TESTUSDT", 0, 30, "short", tr, ob, 10.0)
+    assert r["entry_filled"] and r["exit_mode"] == "maker"
+    assert r["net_bps"] > 0
+    # без сделки на выходе — принудительный выход по рынку после таймаута
+    tr2 = pl.DataFrame({"ts": [1000], "is_buy": [True], "price": [100.2], "size": [1.5]})
+    ob2 = pl.concat([ob, pl.DataFrame({
+        "timestamp_ms": [120000], "best_bid": [100.0], "best_ask": [100.2],
+        "bid_sz_1": [1.0], "ask_sz_1": [1.0], "gap_detected": [False]})])
+    r2 = SE.simulate_trade("TESTUSDT", 0, 30, "short", tr2, ob2, 10.0)
+    assert r2["entry_filled"] and r2["exit_mode"] == "taker_timeout"
+    assert r2["net_bps"] < 0
