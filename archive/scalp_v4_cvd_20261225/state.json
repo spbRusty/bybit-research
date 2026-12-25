@@ -1,0 +1,235 @@
+{
+ "balance": 499.8748,
+ "trade_count": 20,
+ "win_count": 10,
+ "pnl": -0.1252,
+ "processed_until": 1798190665000,
+ "last_ts": {
+  "BROCCOLIUSDT": 1798187405000,
+  "MONUSDT": 1798162700000,
+  "ACUUSDT": 1798132725000,
+  "CETUSUSDT": 1798134410000,
+  "ONGUSDT": 1798127935000,
+  "AKEUSDT": 1798180590000,
+  "CTRUSDT": 1798144835000,
+  "PIXELUSDT": 1798138845000,
+  "ATOMUSDT": 1798150465000,
+  "SIRENUSDT": 1798153130000,
+  "CVCUSDT": 1798170685000,
+  "VELOUSDT": 1798177170000,
+  "NEOUSDT": 1798185095000
+ },
+ "trades": [
+  {
+   "ts": "2026-12-24T15:12:05+00:00",
+   "symbol": "BROCCOLIUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": -17.385,
+   "pnl_usd": -0.0174,
+   "balance_after": 499.9826
+  },
+  {
+   "ts": "2026-12-24T14:48:05+00:00",
+   "symbol": "MONUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": 18.779,
+   "pnl_usd": 0.0188,
+   "balance_after": 500.0014
+  },
+  {
+   "ts": "2026-12-24T17:18:45+00:00",
+   "symbol": "ACUUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": 107.648,
+   "pnl_usd": 0.1076,
+   "balance_after": 500.109
+  },
+  {
+   "ts": "2026-12-24T17:46:50+00:00",
+   "symbol": "CETUSUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": 36.516,
+   "pnl_usd": 0.0365,
+   "balance_after": 500.1455
+  },
+  {
+   "ts": "2026-12-24T15:53:10+00:00",
+   "symbol": "MONUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": 7.299,
+   "pnl_usd": 0.0073,
+   "balance_after": 500.1528
+  },
+  {
+   "ts": "2026-12-24T15:58:55+00:00",
+   "symbol": "ONGUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": -25.748,
+   "pnl_usd": -0.0257,
+   "balance_after": 500.1271
+  },
+  {
+   "ts": "2026-12-24T20:35:25+00:00",
+   "symbol": "AKEUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": -55.546,
+   "pnl_usd": -0.0555,
+   "balance_after": 500.0716
+  },
+  {
+   "ts": "2026-12-24T20:40:35+00:00",
+   "symbol": "CTRUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": -115.005,
+   "pnl_usd": -0.115,
+   "balance_after": 499.9566
+  },
+  {
+   "ts": "2026-12-24T19:00:45+00:00",
+   "symbol": "PIXELUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": 34.478,
+   "pnl_usd": 0.0345,
+   "balance_after": 499.9911
+  },
+  {
+   "ts": "2026-12-24T22:14:25+00:00",
+   "symbol": "ATOMUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": -25.097,
+   "pnl_usd": -0.0251,
+   "balance_after": 499.966
+  },
+  {
+   "ts": "2026-12-24T22:58:50+00:00",
+   "symbol": "SIRENUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": -62.48,
+   "pnl_usd": -0.0625,
+   "balance_after": 499.9035
+  },
+  {
+   "ts": "2026-12-25T02:58:30+00:00",
+   "symbol": "AKEUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": 71.377,
+   "pnl_usd": 0.0714,
+   "balance_after": 499.9749
+  },
+  {
+   "ts": "2026-12-25T01:38:20+00:00",
+   "symbol": "MONUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": 29.52,
+   "pnl_usd": 0.0295,
+   "balance_after": 500.0044
+  },
+  {
+   "ts": "2026-12-25T05:06:05+00:00",
+   "symbol": "AKEUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": 70.627,
+   "pnl_usd": 0.0706,
+   "balance_after": 500.075
+  },
+  {
+   "ts": "2026-12-25T03:51:25+00:00",
+   "symbol": "CVCUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": -176.764,
+   "pnl_usd": -0.1768,
+   "balance_after": 499.8982
+  },
+  {
+   "ts": "2026-12-25T05:39:30+00:00",
+   "symbol": "VELOUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": -46.945,
+   "pnl_usd": -0.0469,
+   "balance_after": 499.8513
+  },
+  {
+   "ts": "2026-12-25T06:36:30+00:00",
+   "symbol": "AKEUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": -4.0,
+   "pnl_usd": -0.004,
+   "balance_after": 499.8473
+  },
+  {
+   "ts": "2026-12-25T07:44:05+00:00",
+   "symbol": "BROCCOLIUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": -21.939,
+   "pnl_usd": -0.0219,
+   "balance_after": 499.8254
+  },
+  {
+   "ts": "2026-12-25T08:30:05+00:00",
+   "symbol": "BROCCOLIUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": 4.883,
+   "pnl_usd": 0.0049,
+   "balance_after": 499.8303
+  },
+  {
+   "ts": "2026-12-25T07:51:35+00:00",
+   "symbol": "NEOUSDT",
+   "model": "maker_maker",
+   "side": "short",
+   "horizon_sec": 180,
+   "net_bps": 44.544,
+   "pnl_usd": 0.0445,
+   "balance_after": 499.8748
+  }
+ ],
+ "candidate": {
+  "condition": "(pl.col('tr_absorption_30s') gt 1.56595) & (pl.col('ob_spread_bps') gt 19.9667) & (pl.col('tr_cvd_30s') gt 0.0)",
+  "model": "maker_maker",
+  "side": "short",
+  "horizon_sec": 180,
+  "filter": "tr_cvd_30s gt 0.0",
+  "disc_net": 18.56,
+  "val_net": 12.5,
+  "oos_net": 19.29,
+  "source": "анализ форвардных сделок 2026-12-24"
+ }
+}
