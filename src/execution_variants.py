@@ -106,9 +106,7 @@ def _fill(trades: pl.DataFrame | None, t_from: int, t_to: int, kind: str,
     need = queue + qty
     if csum[-1] + 1e-12 >= need:
         k_full = int(np.argmax(csum + 1e-12 >= need))
-        # первая сделка, после которой накопленный объём превысил очередь
-        k_start = int(np.argmax(csum > queue + 1e-12))
-        return int(ts[a:b][mask][k_start if allow_partial else k_full]), 1.0
+        return int(ts[a:b][mask][k_full]), 1.0
     if allow_partial and csum[-1] > queue + 1e-12:
         frac = min(1.0, max(0.0, (csum[-1] - queue) / max(qty, 1e-12)))
         k_start = int(np.argmax(csum > queue + 1e-12))

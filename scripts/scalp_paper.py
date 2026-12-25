@@ -14,7 +14,7 @@ from config.settings import DATA, RESULTS_DIR  # noqa: E402
 from src.scalp_shadow_runner import run_paper  # noqa: E402
 
 STATE_DIR = DATA / "paper" / "scalp_shadow"
-FROZEN_AT_MS = 1798118155000  # 2026-12-24 16:15:55 МСК, старт общего форварда
+FROZEN_AT_MS = 1798201350000  # 2026-12-24 16:15:55 МСК, старт общего форварда
 CONDITION = ("(pl.col('tr_absorption_30s') gt 1.56595) & "
              "(pl.col('ob_spread_bps') gt 19.9667)")
 EXTRA = {"source": "scalp_screen_20261224T122408Z.json (frozen v1)",

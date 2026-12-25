@@ -23,8 +23,14 @@ canvas{width:100%;height:100%;display:block;background:#161b22;border-radius:6px
 <div id="tip"></div>
 <script>
 const COLORS={v1:'#58a6ff',v2:'#3fb950',v3:'#d29922',v4:'#bc8cff',v5:'#f778ba',v6:'#79c0ff'};
-let data={};
+let data={}, meta={x_min:null,x_max:null,start_balance:200};
 const tip=document.getElementById('tip');
+function fmtTime(ts,withDate){
+  const d=new Date(ts);
+  const p=n=>String(n).padStart(2,'0');
+  const hm=p(d.getHours())+':'+p(d.getMinutes());
+  return withDate?`${p(d.getDate())}.${p(d.getMonth()+1)} ${hm}`:hm;
+}
 function draw(name){
   const c=document.getElementById(name);
   const r=c.getBoundingClientRect();
@@ -35,19 +41,22 @@ function draw(name){
   ctx.scale(dpr,dpr);
   const w=r.width,h=r.height;
   ctx.clearRect(0,0,w,h);
-  const pts=data[name]||[[0,500]];
-  const xs=pts.map(p=>p[0]), ys=pts.map(p=>p[1]);
+  const pts=data[name]||[[meta.x_min||Date.now(),meta.start_balance||200,'','']];
+  const ys=pts.map(p=>p[1]);
   let ymin=Math.min(...ys), ymax=Math.max(...ys);
   if(ymax-ymin<1e-9){ymin-=1;ymax+=1;}
   const pad=(ymax-ymin)*0.08; ymin-=pad; ymax+=pad;
-  const xmin=Math.min(...xs), xmax=Math.max(...xs);
-  const L=34,R=10,T=22,B=14;
-  const px=x=> xmax===xmin ? L+(w-L-R)/2 : L+(x-xmin)/(xmax-xmin)*(w-L-R);
-  const py=y=> T+(ymax-y)/(ymax-ymin)*(h-T-B);
-  // нулевая/стартовая линия 500
-  if(ymin<500&&ymax>500){
+  const base=Number(meta.start_balance||200);
+  let xmin=meta.x_min, xmax=meta.x_max;
+  if(xmin===null||xmin===undefined) xmin=pts[0][0];
+  if(xmax===null||xmax===undefined) xmax=pts[pts.length-1][0];
+  if(xmax<=xmin) xmax=xmin+60000;
+  const L=10,R=10,T=32,B=20;
+  const px=t=>L+(t-xmin)/(xmax-xmin)*(w-L-R);
+  const py=y=>T+(ymax-y)/(ymax-ymin)*(h-T-B);
+  if(ymin<base&&ymax>base){
     ctx.strokeStyle='#30363d';ctx.setLineDash([2,4]);ctx.lineWidth=1;
-    ctx.beginPath();ctx.moveTo(L,py(500));ctx.lineTo(w-R,py(500));ctx.stroke();ctx.setLineDash([]);
+    ctx.beginPath();ctx.moveTo(L,py(base));ctx.lineTo(w-R,py(base));ctx.stroke();ctx.setLineDash([]);
   }
   ctx.strokeStyle=COLORS[name];ctx.lineWidth=1.6;ctx.lineJoin='round';
   ctx.beginPath();
@@ -55,9 +64,23 @@ function draw(name){
   ctx.stroke();
   const bal=pts[pts.length-1][1];
   const balText=bal.toFixed(2);
-  ctx.fillStyle=Number(balText)===500?'#ffffff':(Number(balText)>500?'#3fb950':'#f85149');
+  ctx.fillStyle=Number(balText)===base?'#ffffff':(Number(balText)>base?'#3fb950':'#f85149');
   ctx.font='bold 20px -apple-system,BlinkMacSystemFont,Arial,sans-serif';
   ctx.fillText(balText,8,26);
+  // нижняя ось — время
+  const withDate=(xmax-xmin)>86400000;
+  ctx.fillStyle='#8b949e';ctx.font='10px -apple-system,BlinkMacSystemFont,Arial,sans-serif';
+  ctx.textAlign='center';
+  for(let k=0;k<4;k++){
+    const t=xmin+(xmax-xmin)*k/3;
+    const x=px(t);
+    ctx.strokeStyle='#30363d';ctx.lineWidth=1;
+    ctx.beginPath();ctx.moveTo(x,h-B);ctx.lineTo(x,h-B+3);ctx.stroke();
+    const label=fmtTime(t,withDate);
+    const tx=Math.max(L+18,Math.min(w-R-18,x));
+    ctx.fillText(label,tx,h-5);
+  }
+  ctx.textAlign='left';
   c._geom={L,R,T,B,w,h,xmin,xmax,ymin,ymax,px,py,pts};
 }
 function drawAll(){document.querySelectorAll('canvas').forEach(c=>draw(c.id));}
@@ -67,8 +90,9 @@ async function refresh(){
     if(!res.ok)return;
     const j=await res.json();
     const m={};
-    (j.papers||[]).forEach(p=>m[p.name]=p.points||[[0,500]]);
-    data=m;drawAll();
+    (j.papers||[]).forEach(p=>m[p.name]=p.points||[]);
+    data=m;meta={x_min:j.x_min,x_max:j.x_max,start_balance:j.start_balance||200};
+    drawAll();
   }catch(e){}
 }
 document.querySelectorAll('canvas').forEach(c=>{
@@ -80,9 +104,9 @@ document.querySelectorAll('canvas').forEach(c=>{
     g.pts.forEach(p=>{const x=g.px(p[0]);const d=Math.abs(x-mx);if(d<bd){bd=d;best=p;}});
     if(!best){tip.style.display='none';return;}
     tip.style.display='block';
-    const line1=`${c.id} · сделка ${best[0]} · $${best[1].toFixed(2)}`;
+    const line1=`${c.id} · ${fmtTime(best[0],true)} · $${best[1].toFixed(2)}`;
     tip.textContent=(best[2]||best[3])?`${line1}\n${best[2]} · ${best[3]}`:line1;
-    tip.style.left=Math.min(window.innerWidth-180,ev.clientX+10)+'px';
+    tip.style.left=Math.min(window.innerWidth-200,ev.clientX+10)+'px';
     tip.style.top=(ev.clientY-28)+'px';
   });
   c.addEventListener('mouseleave',()=>{tip.style.display='none';});

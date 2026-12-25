@@ -10,7 +10,7 @@ from config.settings import DATA  # noqa: E402
 from src.scalp_shadow_runner import run_paper  # noqa: E402
 
 STATE_DIR = DATA / "paper" / "scalp_shadow_v3"
-FROZEN_AT_MS = 1798118155000  # 2026-12-24 16:15:55 МСК, старт форварда v3
+FROZEN_AT_MS = 1798201350000  # 2026-12-24 16:15:55 МСК, старт форварда v3
 CONDITION = ("(pl.col('tr_absorption_30s') gt 1.56595) & "
              "(pl.col('ob_spread_bps') gt 23.6015)")
 EXTRA = {"filter": "ob_spread_bps gt 23.6015", "disc_net": 20.15,

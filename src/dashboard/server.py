@@ -7,6 +7,8 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
@@ -37,6 +39,8 @@ async def index():
 @app.get("/api/scalp-papers")
 def api_scalp_papers():
     papers = []
+    x_min = None
+    x_max = int(time.time() * 1000)
     for name, sub in (("v1", "scalp_shadow"), ("v2", "scalp_shadow_v2"),
                       ("v3", "scalp_shadow_v3"), ("v4", "scalp_shadow_v4"),
                       ("v5", "scalp_shadow_v5"), ("v6", "scalp_shadow_v6")):
@@ -46,22 +50,35 @@ def api_scalp_papers():
         except (OSError, ValueError):
             st = {}
         trades = st.get("trades") or []
-        total = int(st.get("trade_count") or len(trades))
-        balance = float(st.get("balance") or 500.0)
-        pnls = [float(t.get("pnl_usd") or 0.0) for t in trades]
-        n0 = total - len(pnls)
+        balance = float(st.get("balance") or 200.0)
+        parsed = []
+        for t in trades:
+            try:
+                ts_ms = int(datetime.fromisoformat(t["ts"]).timestamp() * 1000)
+            except (ValueError, KeyError, TypeError):
+                continue
+            parsed.append((ts_ms, t))
+        parsed.sort(key=lambda x: x[0])
+        start_ts = int(st.get("start_ts") or 0)
+        if not start_ts:
+            start_ts = parsed[0][0] if parsed else x_max
+        pnls = [float(t.get("pnl_usd") or 0.0) for _, t in parsed]
         bal = balance - sum(pnls)
-        pts = [[n0, round(bal, 4), "", ""]]
-        for i, (tr, pnl) in enumerate(zip(trades, pnls), 1):
+        pts = [[start_ts, round(bal, 4), "", ""]]
+        for (ts_ms, tr), pnl in zip(parsed, pnls):
             bal += pnl
             sym = str(tr.get("symbol") or "")
             if sym.endswith("USDT"):
                 sym = sym[:-4]
-            side = {"short": "шорт", "long": "лонг"}.get(str(tr.get("side") or ""),
-                                                            str(tr.get("side") or ""))
-            pts.append([n0 + i, round(bal, 4), sym, side])
+            side = {"short": "шорт", "long": "лонг"}.get(
+                str(tr.get("side") or ""), str(tr.get("side") or ""))
+            pts.append([ts_ms, round(bal, 4), sym, side])
         papers.append({"name": name, "points": pts})
-    return JSONResponse({"papers": papers})
+        x_min = start_ts if x_min is None else min(x_min, start_ts)
+        x_max = max(x_max, pts[-1][0])
+    return JSONResponse({"papers": papers,
+                         "x_min": x_min if x_min is not None else x_max - 3_600_000,
+                         "x_max": x_max, "start_balance": 200.0})
 
 
 @app.get("/api/paper")

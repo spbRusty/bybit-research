@@ -156,17 +156,21 @@ def test_shadow_runner_v3_state_and_notify(tmp_path, monkeypatch):
     })
     monkeypatch.setattr(R.SC, "load_events", lambda: ev)
     monkeypatch.setattr(R, "_load_instruments", lambda: {})
+    monkeypatch.setattr(R.SE, "load_market_slice", lambda *a, **k: (None, None))
+    monkeypatch.setattr(R.EV, "simulate_variant", lambda *a, **k: {
+        "entry_filled": True, "weight": 1.0, "exit_mode": "maker",
+        "net_bps": 20.0, "entry_limit": 100.0, "exit_limit": 100.1})
     sent = []
     monkeypatch.setattr(R, "notify_trades_batch", lambda *a: sent.append(a))
     cond = "(pl.col('tr_absorption_30s') gt 1.56595) & (pl.col('ob_spread_bps') gt 23.6015)"
     assert R.run_paper("v3", tmp_path, cond, "maker_maker", "short", 180,
                        "net_maker_maker_short_180s", 0, {"filter": "x"}) == 0
     st = json.loads((tmp_path / "state.json").read_text())
-    assert st["trade_count"] == 1 and st["balance"] == 500.02
+    assert st["trade_count"] == 1 and st["balance"] == 200.02
     assert st["processed_until"] == 500000
     assert len(sent) == 1 and sent[0][0] == "v3"
-    assert sent[0][1][0]["balance_after"] == 500.02
-    assert sent[0][2] == 500.02
+    assert sent[0][1][0]["balance_after"] == 200.02
+    assert sent[0][2] == 200.02
 
 
 def test_shadow_runner_risk_limits(tmp_path, monkeypatch):
@@ -183,6 +187,10 @@ def test_shadow_runner_risk_limits(tmp_path, monkeypatch):
     })
     monkeypatch.setattr(R.SC, "load_events", lambda: ev)
     monkeypatch.setattr(R, "_load_instruments", lambda: {})
+    monkeypatch.setattr(R.SE, "load_market_slice", lambda *a, **k: (None, None))
+    monkeypatch.setattr(R.EV, "simulate_variant", lambda *a, **k: {
+        "entry_filled": True, "weight": 1.0, "exit_mode": "maker",
+        "net_bps": 20.0, "entry_limit": 100.0, "exit_limit": 100.1})
     monkeypatch.setattr(R, "notify_trades_batch", lambda *a: None)
     monkeypatch.setattr(R, "MAX_CONCURRENT", 1)
     cond = "(pl.col('tr_absorption_30s') gt 1.56595) & (pl.col('ob_spread_bps') gt 23.6015)"
