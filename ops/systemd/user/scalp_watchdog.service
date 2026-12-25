@@ -1,0 +1,9 @@
+[Unit]
+Description=Watchdog for scalp live WS and marketdata collector
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/vlad/Документы/построение
+ExecStart=/home/vlad/Документы/построение/ops/watchdogs/scalp_watchdog.sh
+StandardOutput=append:/home/vlad/Документы/построение/logs/scalp_watchdog.log
+StandardError=append:/home/vlad/Документы/построение/logs/scalp_watchdog.log
