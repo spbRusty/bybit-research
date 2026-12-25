@@ -68,6 +68,9 @@ pending_count: dict[str, int] = defaultdict(int)
 state_locks = {v: asyncio.Lock() for v in VERSIONS}
 instruments: dict = {}
 pending_items: dict[tuple[str, str, int], dict] = {}
+SIGNALS_DIR = ROOT / "data" / "paper" / "live_signals"
+_signal_buffer: list[dict] = []
+_last_signal_flush = 0
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -79,6 +82,41 @@ def _atomic_write(path: Path, text: str) -> None:
 def _save_pending() -> None:
     PENDING_FILE.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write(PENDING_FILE, json.dumps(list(pending_items.values()), ensure_ascii=False))
+
+
+def _log_signal(row: dict) -> None:
+    _signal_buffer.append(row)
+    if len(_signal_buffer) >= 500:
+        _flush_signals()
+
+
+def _flush_signals(force: bool = False) -> None:
+    global _last_signal_flush
+    now_ms = int(time.time() * 1000)
+    if not _signal_buffer:
+        _last_signal_flush = now_ms
+        return
+    if not force and len(_signal_buffer) < 500 and now_ms - _last_signal_flush < 60_000:
+        return
+    SIGNALS_DIR.mkdir(parents=True, exist_ok=True)
+    by_day: dict[str, list[dict]] = defaultdict(list)
+    for row in _signal_buffer:
+        ds = datetime.fromtimestamp(int(row["ts_ms"]) / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+        by_day[ds].append(row)
+    for ds, rows in by_day.items():
+        path = SIGNALS_DIR / f"{ds}.parquet"
+        df = pl.DataFrame(rows)
+        if path.exists():
+            try:
+                old = pl.read_parquet(path)
+                df = pl.concat([old, df], how="diagonal_relaxed")
+            except Exception:  # noqa: BLE001
+                pass
+        tmp = path.with_suffix(".parquet.tmp")
+        df.write_parquet(tmp, compression="zstd")
+        os.replace(tmp, path)
+    _signal_buffer.clear()
+    _last_signal_flush = now_ms
 
 
 def _parse_ts(v) -> int:
@@ -237,6 +275,10 @@ def _version_condition(ver: str, feats: dict) -> bool:
         return a > 0.369415 and sp > 19.9667
     if ver == "v6":
         return a > 0.369415 and sp > 23.6015
+    if ver == "v7":
+        return a > 0.369415 and sp > 14.93
+    if ver == "v8":
+        return sp > 14.93
     return False
 
 
@@ -301,7 +343,18 @@ async def _apply_trade(ver: str, sym: str, ts_ms: int, res: dict, tick: float) -
             f.write(json.dumps(tr, ensure_ascii=False) + "\n")
 
 
-async def _eval_pending(ver: str, sym: str, ts_ms: int, tick: float) -> None:
+async def _eval_pending(ver: str, sym: str, ts_ms: int, tick: float,
+                        feats: dict | None = None) -> None:
+    base = {"ts_ms": ts_ms, "symbol": sym, "version": ver,
+            "absorption30": (feats or {}).get("absorption30"),
+            "spread_bps": (feats or {}).get("spread_bps"),
+            "rel_vol30": (feats or {}).get("rel_vol30"),
+            "cvd30": (feats or {}).get("cvd30"),
+            "ret30_bps": (feats or {}).get("ret30_bps"),
+            "vol60_usd": (feats or {}).get("vol60_usd"),
+            "liq_total_usd_30s": (feats or {}).get("liq_total_usd_30s"),
+            "accepted": True, "skip_reason": "", "entry_filled": False,
+            "exit_mode": "", "net_bps": None, "fill_weight": None, "reason": ""}
     try:
         delay = max(0.0, (ts_ms + EVAL_DELAY_SEC * 1000 - int(time.time() * 1000)) / 1000.0)
         await asyncio.sleep(delay)
@@ -314,6 +367,8 @@ async def _eval_pending(ver: str, sym: str, ts_ms: int, tick: float) -> None:
             # после рестарта/потери буфера — читаем сырые parquet за этот день
             tr_df, ob_df = SE.load_market_slice(sym, SE.dates_for_ts(ts_ms))
             if tr_df is None or ob_df is None:
+                base["reason"] = "no_market_data"
+                _log_signal(base)
                 return
         else:
             tr_df = pl.DataFrame({
@@ -332,30 +387,51 @@ async def _eval_pending(ver: str, sym: str, ts_ms: int, tick: float) -> None:
             max_extra_exit_stages=MAX_EXTRA_EXIT_STAGES,
             max_queue_ratio=MAX_QUEUE_RATIO, allow_partial=ALLOW_PARTIAL,
             order_usd=SIZE_USD)
+        base["entry_filled"] = bool(res.get("entry_filled"))
+        base["reason"] = res.get("reason") or ""
         if res.get("entry_filled") and res.get("net_bps") is not None:
+            base["exit_mode"] = res.get("exit_mode") or ""
+            base["net_bps"] = float(res["net_bps"])
+            base["fill_weight"] = float(res.get("weight") or 1.0)
+            base["reason"] = "ok"
             await _apply_trade(ver, sym, ts_ms, res, tick)
+        _log_signal(base)
     except Exception as e:  # noqa: BLE001
         print(f"pending eval error {ver} {sym}: {e}", flush=True)
+        base["reason"] = "error"
+        _log_signal(base)
 
 
 async def _run_pending(item: dict) -> None:
     ver, sym, ts_ms, tick = item["version"], item["symbol"], int(item["ts_ms"]), float(item["tick"])
     key = (ver, sym, ts_ms)
     try:
-        await _eval_pending(ver, sym, ts_ms, tick)
+        await _eval_pending(ver, sym, ts_ms, tick, item.get("feats"))
     finally:
         pending_items.pop(key, None)
         pending_count[ver] = max(0, pending_count[ver] - 1)
         _save_pending()
 
 
-def _on_signal(ver: str, sym: str, ts_ms: int, tick: float) -> None:
+def _on_signal(ver: str, sym: str, ts_ms: int, tick: float, feats: dict | None = None) -> None:
     if not _risk_ok(ver, sym, ts_ms):
+        _log_signal({"ts_ms": ts_ms, "symbol": sym, "version": ver,
+                     "absorption30": (feats or {}).get("absorption30"),
+                     "spread_bps": (feats or {}).get("spread_bps"),
+                     "rel_vol30": (feats or {}).get("rel_vol30"),
+                     "cvd30": (feats or {}).get("cvd30"),
+                     "ret30_bps": (feats or {}).get("ret30_bps"),
+                     "vol60_usd": (feats or {}).get("vol60_usd"),
+                     "liq_total_usd_30s": (feats or {}).get("liq_total_usd_30s"),
+                     "accepted": False, "skip_reason": "risk",
+                     "entry_filled": False, "exit_mode": "", "net_bps": None,
+                     "fill_weight": None, "reason": ""})
         return
     key = (ver, sym, ts_ms)
     if key in pending_items:
         return
-    item = {"version": ver, "symbol": sym, "ts_ms": ts_ms, "tick": tick}
+    item = {"version": ver, "symbol": sym, "ts_ms": ts_ms, "tick": tick,
+            "feats": feats or {}}
     pending_items[key] = item
     last_signal_ts[(ver, sym)] = ts_ms
     pending_count[ver] += 1
@@ -410,7 +486,8 @@ def _tick(now_ms: int) -> None:
         if vol60 < MIN_TURNOVER_60S:
             continue
         feats = {"absorption30": absorption30, "spread_bps": spread_bps,
-                 "rel_vol30": rel30}
+                 "rel_vol30": rel30, "cvd30": cvd30, "ret30_bps": ret30,
+                 "vol60_usd": vol60, "liq_total_usd_30s": liq_tot}
         info = instruments.get(sym)
         if not info or info.get("status") != "Trading":
             continue
@@ -420,7 +497,7 @@ def _tick(now_ms: int) -> None:
         tick = float(info.get("tick_size") or 0.0)
         for ver in VERSIONS:
             if _version_condition(ver, feats):
-                _on_signal(ver, sym, now_ms, tick)
+                _on_signal(ver, sym, now_ms, tick, feats)
 
 
 def _process_message(msg: dict, now_ms: int) -> None:
@@ -500,6 +577,10 @@ async def _tick_loop() -> None:
         dt = time.time() - t0
         if dt > 1.0:
             print(f"tick slow: {dt:.2f}s symbols={len(trades_buf)}", flush=True)
+        try:
+            _flush_signals()
+        except Exception as e:  # noqa: BLE001
+            print("signal flush error:", e, flush=True)
         n_ticks += 1
         if n_ticks % 12 == 0:
             print(f"live: syms={len(trades_buf)} books={len(books_buf)} "

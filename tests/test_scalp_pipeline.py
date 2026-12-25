@@ -180,11 +180,15 @@ def test_ws_live_helpers():
     assert mod._version_condition("v4", f)
     assert mod._version_condition("v5", f)
     assert mod._version_condition("v6", f)
+    assert mod._version_condition("v7", f)
+    assert mod._version_condition("v8", f)
     f2 = {"absorption30": 0.5, "spread_bps": 25.0, "rel_vol30": 12.0}
     assert not mod._version_condition("v1", f2)
     assert mod._version_condition("v4", f2)
     assert mod._version_condition("v5", f2)
     assert mod._version_condition("v6", f2)
+    assert mod._version_condition("v7", f2)
+    assert mod._version_condition("v8", f2)
     from collections import deque
     assert mod._liq_total(deque([(1000, True, 100.0, 2.0)]), 2000, 30_000) == 200.0
     assert mod._liq_total(deque([(1000, True, 100.0, 2.0)]), 40_000, 30_000) == 0.0

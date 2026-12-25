@@ -6,7 +6,7 @@
 <title></title>
 <style>
 html,body{margin:0;height:100%;background:#0d1117;overflow:hidden}
-#grid{height:100%;display:grid;grid-template-columns:1fr 1fr 1fr;grid-template-rows:1fr 1fr;gap:8px;padding:8px;box-sizing:border-box}
+#grid{height:100%;display:grid;grid-template-columns:repeat(4,1fr);grid-template-rows:1fr 1fr;gap:8px;padding:8px;box-sizing:border-box}
 canvas{width:100%;height:100%;display:block;background:#161b22;border-radius:6px}
 #tip{position:fixed;display:none;pointer-events:none;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:4px;padding:2px 6px;font:11px -apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;white-space:pre;text-align:left}
 </style>
@@ -19,10 +19,12 @@ canvas{width:100%;height:100%;display:block;background:#161b22;border-radius:6px
   <canvas id="v4"></canvas>
   <canvas id="v5"></canvas>
   <canvas id="v6"></canvas>
+  <canvas id="v7"></canvas>
+  <canvas id="v8"></canvas>
 </div>
 <div id="tip"></div>
 <script>
-const COLORS={v1:'#58a6ff',v2:'#3fb950',v3:'#d29922',v4:'#bc8cff',v5:'#f778ba',v6:'#79c0ff'};
+const COLORS={v1:'#58a6ff',v2:'#3fb950',v3:'#d29922',v4:'#bc8cff',v5:'#f778ba',v6:'#79c0ff',v7:'#56d4dd',v8:'#e3b341'};
 let data={}, meta={x_min:null,x_max:null,start_balance:200};
 const tip=document.getElementById('tip');
 function fmtTime(ts,withDate){

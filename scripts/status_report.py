@@ -17,6 +17,8 @@ STATES = [
     ("v4", "data/paper/scalp_shadow_v4/state.json"),
     ("v5", "data/paper/scalp_shadow_v5/state.json"),
     ("v6", "data/paper/scalp_shadow_v6/state.json"),
+    ("v7", "data/paper/scalp_shadow_v7/state.json"),
+    ("v8", "data/paper/scalp_shadow_v8/state.json"),
 ]
 
 

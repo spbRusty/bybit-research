@@ -43,7 +43,8 @@ def api_scalp_papers():
     x_max = int(time.time() * 1000)
     for name, sub in (("v1", "scalp_shadow"), ("v2", "scalp_shadow_v2"),
                       ("v3", "scalp_shadow_v3"), ("v4", "scalp_shadow_v4"),
-                      ("v5", "scalp_shadow_v5"), ("v6", "scalp_shadow_v6")):
+                      ("v5", "scalp_shadow_v5"), ("v6", "scalp_shadow_v6"),
+                      ("v7", "scalp_shadow_v7"), ("v8", "scalp_shadow_v8")):
         state_file = ROOT / "data" / "paper" / sub / "state.json"
         try:
             st = json.loads(state_file.read_text())

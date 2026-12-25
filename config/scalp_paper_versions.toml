@@ -22,3 +22,12 @@ condition = "(pl.col('tr_absorption_30s') gt 0.369415) & (pl.col('ob_spread_bps'
 [versions.v6]
 state = "data/paper/scalp_shadow_v6/state.json"
 condition = "(pl.col('tr_absorption_30s') gt 0.369415) & (pl.col('ob_spread_bps') gt 23.6015)"
+
+# Высокочастотные версии для сбора статистики (строгое исполнение сохраняется)
+[versions.v7]
+state = "data/paper/scalp_shadow_v7/state.json"
+condition = "(pl.col('tr_absorption_30s') gt 0.369415) & (pl.col('ob_spread_bps') gt 14.93)"
+
+[versions.v8]
+state = "data/paper/scalp_shadow_v8/state.json"
+condition = "pl.col('ob_spread_bps') gt 14.93"
