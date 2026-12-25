@@ -222,3 +222,25 @@ def test_strict_execution_queue_and_timeout():
     r2 = SE.simulate_trade("TESTUSDT", 0, 30, "short", tr2, ob2, 10.0)
     assert r2["entry_filled"] and r2["exit_mode"] == "taker_timeout"
     assert r2["net_bps"] < 0
+
+
+def test_execution_variants_exit_inside_spread():
+    from src import execution_variants as EV
+    ob = pl.DataFrame({
+        "timestamp_ms": [0, 30000, 35000, 50000, 65000],
+        "best_bid": [100.0, 100.0, 100.0, 100.0, 100.0],
+        "best_ask": [100.2, 100.2, 100.2, 100.2, 100.2],
+        "bid_sz_1": [1.0, 1.0, 1.0, 1.0, 1.0],
+        "ask_sz_1": [1.0, 1.0, 1.0, 1.0, 1.0],
+        "gap_detected": [False] * 5,
+    })
+    tr = pl.DataFrame({
+        "ts": [1000, 36000],
+        "is_buy": [True, False],
+        "price": [100.2, 100.1],   # продажа по 100.1 — внутри спреда
+        "size": [1.5, 2.0],
+    })
+    r = EV.simulate_variant("TESTUSDT", 0, 30, "short", tr, ob, tick=0.1,
+                            exit_inside_ticks=1)
+    assert r["entry_filled"] and r["exit_mode"] == "maker"
+    assert r["entry_limit"] == 100.2 and r["exit_limit"] == 100.1
