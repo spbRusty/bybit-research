@@ -1,0 +1,19 @@
+[Unit]
+Description=Scalping live WebSocket paper engine (6 versions, real-time)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/vlad/Документы/построение
+ExecStart=/home/vlad/Документы/построение/.venv/bin/python scripts/scalp_ws_live.py
+Restart=always
+RestartSec=3
+TimeoutStopSec=10
+StandardOutput=append:/home/vlad/Документы/построение/logs/scalp_ws.log
+StandardError=append:/home/vlad/Документы/построение/logs/scalp_ws.log
+Nice=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

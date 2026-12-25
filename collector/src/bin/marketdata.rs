@@ -26,6 +26,7 @@ use arrow::array::{BooleanArray, Float64Array, Int64Array};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use chrono::Utc;
+use collector_lib::live::LiveEmitter;
 use futures_util::{Sink, SinkExt, StreamExt};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::arrow::arrow_writer::ArrowWriter;
@@ -374,11 +375,11 @@ where S: Sink<Message> + Unpin, S::Error: std::error::Error + Send + Sync + 'sta
     Ok(())
 }
 
-async fn ws_loop(stream: Stream, syms: Arc<Vec<String>>, tx: mpsc::Sender<(String, Table)>) {
+async fn ws_loop(stream: Stream, syms: Arc<Vec<String>>, tx: mpsc::Sender<(String, Table)>, live: Option<LiveEmitter>) {
     let mut backoff = 1u64;
     loop {
         let url = ws_url("linear");
-        match ws_run(stream, &url, &syms, &tx).await {
+        match ws_run(stream, &url, &syms, &tx, &live).await {
             Ok(()) => { backoff = 1; }
             Err(e) => {
                 eprintln!("[ws {}] {e:#}; переподключение через {backoff}с", stream.dir());
@@ -389,7 +390,7 @@ async fn ws_loop(stream: Stream, syms: Arc<Vec<String>>, tx: mpsc::Sender<(Strin
     }
 }
 
-async fn ws_run(stream: Stream, url: &str, syms: &Arc<Vec<String>>, tx: &mpsc::Sender<(String, Table)>) -> Result<()> {
+async fn ws_run(stream: Stream, url: &str, syms: &Arc<Vec<String>>, tx: &mpsc::Sender<(String, Table)>, live: &Option<LiveEmitter>) -> Result<()> {
     let (ws, _) = tokio_tungstenite::connect_async(url).await?;
     let (mut sink, mut stream_ws) = ws.split();
     subscribe_all(&mut sink, stream, syms).await?;
@@ -405,6 +406,11 @@ async fn ws_run(stream: Stream, url: &str, syms: &Arc<Vec<String>>, tx: &mpsc::S
                     }
                     if v.get("topic").is_none() { continue; }
                     if let Some((sym, rows)) = parse_message(stream, &v) {
+                        if stream == Stream::Trades {
+                            if let Some(emitter) = live {
+                                emitter.emit(t.as_str().to_string());
+                            }
+                        }
                         tx.send((format!("{}/{}", stream.dir(), sym), rows)).await?;
                     }
                 }
@@ -973,17 +979,19 @@ async fn main() -> Result<()> {
     let syms = Arc::new(syms);
 
     let (tx, rx) = mpsc::channel(16384);
+    let live = LiveEmitter::spawn_default();
 
     // Trades + Liquidation — постоянные подписки
     {
         let tx = tx.clone();
         let syms = syms.clone();
-        tokio::spawn(async move { ws_loop(Stream::Trades, syms, tx).await });
+        let live = Some(live.clone());
+        tokio::spawn(async move { ws_loop(Stream::Trades, syms, tx, live).await });
     }
     {
         let tx = tx.clone();
         let syms = syms.clone();
-        tokio::spawn(async move { ws_loop(Stream::Liquidation, syms, tx).await });
+        tokio::spawn(async move { ws_loop(Stream::Liquidation, syms, tx, None).await });
     }
 
     // Futures + Ratio — REST polling

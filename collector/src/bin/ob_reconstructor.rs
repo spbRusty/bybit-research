@@ -15,6 +15,7 @@ use tokio::time::sleep;
 use tokio_tungstenite::tungstenite::Message;
 
 use collector_lib::book_state::{BookState, LevelSnapshot, ReconstructedSnapshot, SNAPSHOT_LEVELS};
+use collector_lib::live::LiveEmitter;
 
 /// Локальный WS-прокси с permessage-deflate; при отсутствии env — прямой Bybit.
 fn ws_url() -> String {
@@ -458,10 +459,11 @@ struct SymState {
     raw_buf: HashMap<String, Vec<String>>,
     raw_buf_bytes: usize,
     raw_first_line: Option<std::time::Instant>,
+    live: Option<LiveEmitter>,
 }
 
 impl SymState {
-    fn new(symbol: &str, no_raw: bool, freq: Duration) -> Self {
+    fn new(symbol: &str, no_raw: bool, freq: Duration, live: Option<LiveEmitter>) -> Self {
         Self {
             book: BookState::new(symbol),
             pending: Vec::new(),
@@ -479,6 +481,7 @@ impl SymState {
             raw_buf: HashMap::new(),
             raw_buf_bytes: 0,
             raw_first_line: None,
+            live,
         }
     }
 
@@ -506,7 +509,26 @@ impl SymState {
     fn maybe_snapshot(&mut self) {
         if self.last_snapshot.elapsed() < self.freq { return; }
         self.last_snapshot = std::time::Instant::now();
-        if let Some(snap) = self.book.snapshot() { self.pending.push(snap); }
+        if let Some(snap) = self.book.snapshot() {
+            if let Some(emitter) = &self.live {
+                if !snap.gap_detected {
+                    let (bid_sz, ask_sz) = snap.levels.first()
+                        .map(|l| (l.bid_sz, l.ask_sz))
+                        .unwrap_or((0.0, 0.0));
+                    let line = serde_json::json!({
+                        "topic": "orderbook.snap",
+                        "ts": snap.timestamp_ms,
+                        "s": snap.symbol,
+                        "bid": snap.best_bid,
+                        "ask": snap.best_ask,
+                        "b1": bid_sz,
+                        "a1": ask_sz,
+                    }).to_string();
+                    emitter.emit(line);
+                }
+            }
+            self.pending.push(snap);
+        }
     }
 
     /// Буферизует сырую строку в памяти (по дате), без дискового I/O.
@@ -789,6 +811,7 @@ async fn universe_refresh_loop(
     states: Arc<tokio::sync::RwLock<HashMap<String, SymState>>>,
     tx: mpsc::Sender<ObMsg>,
     shutdown: Arc<AtomicBool>,
+    live: Option<LiveEmitter>,
 ) {
     let mut interval = tokio::time::interval(Duration::from_secs(UNIVERSE_REFRESH_INTERVAL));
     interval.tick().await;
@@ -810,7 +833,7 @@ async fn universe_refresh_loop(
             {
                 let mut states = states.write().await;
                 for sym in &added {
-                    let state = SymState::new(sym, config.no_raw, Duration::from_secs(config.freq));
+                    let state = SymState::new(sym, config.no_raw, Duration::from_secs(config.freq), live.clone());
                     states.insert(sym.clone(), state);
                 }
             }
@@ -1148,9 +1171,10 @@ async fn main() -> Result<()> {
     }
 
     let freq = Duration::from_secs(config.freq);
+    let live = LiveEmitter::spawn_default();
     let mut states_map: HashMap<String, SymState> = HashMap::new();
     for sym in &config.symbols {
-        states_map.insert(sym.clone(), SymState::new(sym, config.no_raw, freq));
+        states_map.insert(sym.clone(), SymState::new(sym, config.no_raw, freq, Some(live.clone())));
     }
     let states = Arc::new(tokio::sync::RwLock::new(states_map));
 
@@ -1172,7 +1196,7 @@ async fn main() -> Result<()> {
         let states = states.clone();
         let tx = refresh_tx;
         let shutdown = shutdown.clone();
-        tokio::spawn(async move { universe_refresh_loop(config, states, tx, shutdown).await; });
+        tokio::spawn(async move { universe_refresh_loop(config, states, tx, shutdown, Some(live)).await; });
     }
 
     let start = std::time::Instant::now();
