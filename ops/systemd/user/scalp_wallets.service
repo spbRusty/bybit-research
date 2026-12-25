@@ -1,0 +1,9 @@
+[Unit]
+Description=Send 6 paper wallet balances to ntfy every 20 min
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/vlad/Документы/построение
+ExecStart=/home/vlad/Документы/построение/.venv/bin/python scripts/status_report.py
+StandardOutput=append:/home/vlad/Документы/построение/logs/scalp_wallets.log
+StandardError=append:/home/vlad/Документы/построение/logs/scalp_wallets.log

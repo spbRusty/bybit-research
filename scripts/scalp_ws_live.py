@@ -35,7 +35,7 @@ from src.instrument_info import can_trade_usd, get_instruments  # noqa: E402
 from src.scalp_shadow_runner import (  # noqa: E402
     ALLOW_PARTIAL, DAILY_LOSS_PCT, EXIT_INSIDE_TICKS, MAX_CONCURRENT,
     MAX_EXTRA_EXIT_STAGES, MAX_QUEUE_RATIO, MIN_TURNOVER_60S, REQUIRE_OB_OK,
-    SIZE_USD, SPREAD_AWARE_TIMEOUT, TAKER_MAX_SPREAD_BPS, notify_trades_batch,
+    SIZE_USD, SPREAD_AWARE_TIMEOUT, TAKER_MAX_SPREAD_BPS,
 )
 
 SOCKET_PATH = os.environ.get("SCALP_LIVE_SOCK", "/tmp/scalp_live.sock")
@@ -291,7 +291,6 @@ async def _apply_trade(ver: str, sym: str, ts_ms: int, res: dict, tick: float) -
         path.write_text(json.dumps(st, ensure_ascii=False, indent=1))
         with open(path.parent / "trades.jsonl", "a") as f:
             f.write(json.dumps(tr, ensure_ascii=False) + "\n")
-    notify_trades_batch(ver, [tr], st["balance"], st["trade_count"], st["win_count"])
 
 
 async def _eval_pending(ver: str, sym: str, ts_ms: int, tick: float) -> None:
