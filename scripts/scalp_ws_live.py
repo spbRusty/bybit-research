@@ -486,7 +486,8 @@ async def main() -> int:
             sock.unlink()
         except OSError:
             pass
-    server = await asyncio.start_unix_server(_handle_client, path=str(sock))
+    server = await asyncio.start_unix_server(_handle_client, path=str(sock),
+                                            limit=16 * 1024 * 1024)
     print(f"scalp_ws_live: listening {SOCKET_PATH}; symbols_warm={len(trades_buf)}", flush=True)
     asyncio.create_task(_tick_loop())
     async with server:
