@@ -512,17 +512,26 @@ impl SymState {
         if let Some(snap) = self.book.snapshot() {
             if let Some(emitter) = &self.live {
                 if !snap.gap_detected {
-                    let (bid_sz, ask_sz) = snap.levels.first()
-                        .map(|l| (l.bid_sz, l.ask_sz))
-                        .unwrap_or((0.0, 0.0));
+                    let (mut b1, mut a1, mut b5, mut a5, mut b10, mut a10, mut d5) =
+                        (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+                    for l in &snap.levels {
+                        if l.level <= 1 { b1 = l.bid_sz; a1 = l.ask_sz; }
+                        if l.level <= 5 {
+                            b5 += l.bid_sz; a5 += l.ask_sz;
+                            d5 += l.bid_px * l.bid_sz + l.ask_px * l.ask_sz;
+                        }
+                        if l.level <= 10 { b10 += l.bid_sz; a10 += l.ask_sz; }
+                    }
                     let line = serde_json::json!({
                         "topic": "orderbook.snap",
                         "ts": snap.timestamp_ms,
                         "s": snap.symbol,
                         "bid": snap.best_bid,
                         "ask": snap.best_ask,
-                        "b1": bid_sz,
-                        "a1": ask_sz,
+                        "b1": b1, "a1": a1,
+                        "b5": b5, "a5": a5,
+                        "b10": b10, "a10": a10,
+                        "d5_usd": d5,
                     }).to_string();
                     emitter.emit(line);
                 }

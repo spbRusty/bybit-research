@@ -143,7 +143,13 @@ def simulate_variant(symbol: str, ts_ms: int, horizon_sec: int, side: str,
                      order_usd: float = ORDER_USD) -> dict:
     res = {"entry_filled": False, "weight": 0.0, "exit_mode": None,
            "net_bps": None, "entry_fill_ts": None, "exit_ts": None,
-           "reason": "", "entry_limit": None, "exit_limit": None}
+           "reason": "", "entry_limit": None, "exit_limit": None,
+           "entry_bid": None, "entry_ask": None, "entry_b1": None, "entry_a1": None,
+           "entry_queue": None, "entry_qty": None, "entry_spread_bps": None,
+           "entry_fill_delay_ms": None, "exit_bid": None, "exit_ask": None,
+           "exit_queue": None, "exit_spread_bps": None, "exit_stage": None,
+           "exit_wait_ms": None, "gross_bps": None, "fee_bps": None,
+           "mfe_bps": None, "mae_bps": None}
     snap = SE._book_at(ob, ts_ms)
     if snap is None:
         res["reason"] = "no_ob_at_entry"
@@ -151,6 +157,8 @@ def simulate_variant(symbol: str, ts_ms: int, horizon_sec: int, side: str,
     bid, ask, b1, a1 = snap
     mid = (bid + ask) / 2.0
     spread_bps = (ask - bid) / mid * 1e4
+    res.update({"entry_bid": bid, "entry_ask": ask, "entry_b1": b1,
+                "entry_a1": a1, "entry_spread_bps": spread_bps})
     if max_spread_bps is not None and spread_bps > max_spread_bps:
         res["reason"] = "spread_too_wide"
         return res
@@ -167,6 +175,7 @@ def simulate_variant(symbol: str, ts_ms: int, horizon_sec: int, side: str,
             res["reason"] = "queue_too_big"
             return res
     qty = order_usd / lim
+    res.update({"entry_queue": queue, "entry_qty": qty})
     fill_ts, entry_frac = _fill(trades, ts_ms + ENTRY_LAT_MS,
                                 ts_ms + ENTRY_LAT_MS + ENTRY_WAIT_MS,
                                 kind_entry, lim, queue, qty, allow_partial)
@@ -175,6 +184,7 @@ def simulate_variant(symbol: str, ts_ms: int, horizon_sec: int, side: str,
         return res
     res["entry_filled"] = True
     res["entry_fill_ts"] = fill_ts
+    res["entry_fill_delay_ms"] = fill_ts - ts_ms
     res["weight"] = entry_frac
     qty_pos = qty * entry_frac
     # --- тейк-профит / стоп-лосс по сетке 5с после входа ---
@@ -206,9 +216,15 @@ def simulate_variant(symbol: str, ts_ms: int, horizon_sec: int, side: str,
                     price_f = af if side == "short" else bf
                     gross = ((1.0 - price_f / lim) if side == "short"
                              else (price_f / lim - 1.0))
+                    res["gross_bps"] = gross * 1e4
+                    res["fee_bps"] = MAKER_TAKER_FEE * 1e4
                     res["net_bps"] = (gross - MAKER_TAKER_FEE) * 1e4
                     res["exit_mode"] = "taker_stop"
                     res["exit_ts"] = t_force
+                    res["exit_stage"] = -1
+                    res["exit_bid"] = bf; res["exit_ask"] = af
+                    res["exit_spread_bps"] = (af - bf) / ((af + bf) / 2) * 1e4
+                    res["exit_wait_ms"] = t_force - exit_time_planned
                     return res
             t_scan += GRID_MS
     # --- выход ---
@@ -231,15 +247,21 @@ def simulate_variant(symbol: str, ts_ms: int, horizon_sec: int, side: str,
             lim_e, queue_e = (be if side == "short" else ae), (
                 b1e if side == "short" else a1e)
         res["exit_limit"] = lim_e
+        res.update({"exit_bid": be, "exit_ask": ae, "exit_queue": queue_e,
+                    "exit_spread_bps": (ae - be) / ((ae + be) / 2) * 1e4,
+                    "exit_stage": stage})
         fill_e_ts, exit_frac = _fill(trades, cur_t, cur_t + EXIT_WAIT_MS,
                                      kind_exit, lim_e, queue_e, qty_pos,
                                      False)
         if fill_e_ts is not None:
             gross = ((1.0 - lim_e / lim) if side == "short"
                      else (lim_e / lim - 1.0))
+            res["gross_bps"] = gross * 1e4
+            res["fee_bps"] = MAKER_FEE * 1e4
             res["net_bps"] = (gross - MAKER_FEE) * 1e4
             res["exit_mode"] = "maker"
             res["exit_ts"] = fill_e_ts
+            res["exit_wait_ms"] = fill_e_ts - exit_time_planned
             return res
         # лимит не исполнился: решаем, выходить ли по рынку или ещё ждать
         t_after = cur_t + EXIT_WAIT_MS
@@ -258,8 +280,13 @@ def simulate_variant(symbol: str, ts_ms: int, horizon_sec: int, side: str,
         price_f = af if side == "short" else bf
         gross = ((1.0 - price_f / lim) if side == "short"
                  else (price_f / lim - 1.0))
+        res["gross_bps"] = gross * 1e4
+        res["fee_bps"] = MAKER_TAKER_FEE * 1e4
         res["net_bps"] = (gross - MAKER_TAKER_FEE) * 1e4
         res["exit_mode"] = "taker_timeout"
         res["exit_ts"] = t_after
+        res["exit_bid"] = bf; res["exit_ask"] = af
+        res["exit_spread_bps"] = (af - bf) / ((af + bf) / 2) * 1e4
+        res["exit_wait_ms"] = t_after - exit_time_planned
         return res
     return res

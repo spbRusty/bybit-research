@@ -71,8 +71,19 @@ state_locks = {v: asyncio.Lock() for v in VERSIONS}
 instruments: dict = {}
 pending_items: dict[tuple[str, str, int], dict] = {}
 SIGNALS_DIR = ROOT / "data" / "paper" / "live_signals"
+TRADES_LOG_DIR = ROOT / "data" / "paper" / "live_trades"
+PATHS_DIR = ROOT / "data" / "paper" / "live_paths"
 _signal_buffer: list[dict] = []
+_trade_buffer: list[dict] = []
+_path_buffer: list[dict] = []
 _last_signal_flush = 0
+spread_hist: dict[str, deque] = defaultdict(lambda: deque(maxlen=720))
+depth_hist: dict[str, deque] = defaultdict(lambda: deque(maxlen=360))
+liq_hist: dict[str, deque] = defaultdict(lambda: deque(maxlen=360))
+imb5_hist: dict[str, deque] = defaultdict(lambda: deque(maxlen=7))
+prev_b1: dict[str, float] = {}
+prev_a1: dict[str, float] = {}
+prev_imb5: dict[str, float] = {}
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -88,25 +99,28 @@ def _save_pending() -> None:
 
 def _log_signal(row: dict) -> None:
     _signal_buffer.append(row)
-    if len(_signal_buffer) >= 500:
-        _flush_signals()
+    if len(_signal_buffer) + len(_trade_buffer) + len(_path_buffer) >= 500:
+        _flush_signals(force=True)
 
 
-def _flush_signals(force: bool = False) -> None:
-    global _last_signal_flush
-    now_ms = int(time.time() * 1000)
-    if not _signal_buffer:
-        _last_signal_flush = now_ms
+def _log_trade(row: dict) -> None:
+    _trade_buffer.append(row)
+
+
+def _log_path(row: dict) -> None:
+    _path_buffer.append(row)
+
+
+def _flush_one(directory: Path, buf: list[dict], ts_key: str = "ts_ms") -> None:
+    if not buf:
         return
-    if not force and len(_signal_buffer) < 500 and now_ms - _last_signal_flush < 60_000:
-        return
-    SIGNALS_DIR.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(parents=True, exist_ok=True)
     by_day: dict[str, list[dict]] = defaultdict(list)
-    for row in _signal_buffer:
-        ds = datetime.fromtimestamp(int(row["ts_ms"]) / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+    for row in buf:
+        ds = datetime.fromtimestamp(int(row[ts_key]) / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
         by_day[ds].append(row)
     for ds, rows in by_day.items():
-        path = SIGNALS_DIR / f"{ds}.parquet"
+        path = directory / f"{ds}.parquet"
         df = pl.DataFrame(rows)
         if path.exists():
             try:
@@ -117,7 +131,21 @@ def _flush_signals(force: bool = False) -> None:
         tmp = path.with_suffix(".parquet.tmp")
         df.write_parquet(tmp, compression="zstd")
         os.replace(tmp, path)
-    _signal_buffer.clear()
+    buf.clear()
+
+
+def _flush_signals(force: bool = False) -> None:
+    global _last_signal_flush
+    now_ms = int(time.time() * 1000)
+    total = len(_signal_buffer) + len(_trade_buffer) + len(_path_buffer)
+    if total == 0:
+        _last_signal_flush = now_ms
+        return
+    if not force and total < 500 and now_ms - _last_signal_flush < 60_000:
+        return
+    _flush_one(SIGNALS_DIR, _signal_buffer)
+    _flush_one(TRADES_LOG_DIR, _trade_buffer)
+    _flush_one(PATHS_DIR, _path_buffer)
     _last_signal_flush = now_ms
 
 
@@ -316,6 +344,65 @@ def _risk_ok(ver: str, sym: str, ts_ms: int) -> bool:
     return True
 
 
+def _read_balance(ver: str) -> float | None:
+    try:
+        st = json.loads((ROOT / VERSIONS[ver][0]).read_text())
+        return float(st.get("balance") or 0.0)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _account_context(ver: str, ts_ms: int) -> dict:
+    try:
+        st = json.loads((ROOT / VERSIONS[ver][0]).read_text())
+    except Exception:  # noqa: BLE001
+        return {}
+    trades = st.get("trades") or []
+    active = 0; today_pnl = 0.0
+    day = ts_ms // 86_400_000
+    for t in trades:
+        try:
+            tts = int(datetime.fromisoformat(t["ts"]).timestamp() * 1000)
+        except Exception:  # noqa: BLE001
+            continue
+        if tts + int(t.get("horizon_sec", HORIZON_SEC)) * 1000 > ts_ms:
+            active += 1
+        if tts // 86_400_000 == day:
+            today_pnl += float(t.get("pnl_usd") or 0.0)
+    bal = float(st.get("balance") or 200.0)
+    return {"account_balance": bal, "open_positions": active,
+            "day_pnl": round(today_pnl, 4),
+            "day_start_balance": round(bal - today_pnl, 4)}
+
+
+def _path_row(ver: str, sym: str, ts_ms: int, ob_df, tr_df) -> dict:
+    import numpy as np
+    offsets = list(range(0, 300_001, 5000))
+    bids, asks, b1s, a1s, vols = [], [], [], [], []
+    ob_ts = ob_df["timestamp_ms"].to_numpy().astype(np.int64) if ob_df is not None and ob_df.height else np.array([], dtype=np.int64)
+    tr_ts = tr_df["ts"].to_numpy().astype(np.int64) if tr_df is not None and tr_df.height else np.array([], dtype=np.int64)
+    for off in offsets:
+        t = ts_ms + off
+        bid = ask = b1 = a1 = None
+        if len(ob_ts):
+            i = int(np.searchsorted(ob_ts, t, side="right")) - 1
+            if i >= 0 and t - int(ob_ts[i]) <= 5000:
+                row = ob_df.row(i, named=True)
+                bid = float(row["best_bid"]); ask = float(row["best_ask"])
+                b1 = float(row["bid_sz_1"]); a1 = float(row["ask_sz_1"])
+        vol = 0.0
+        if len(tr_ts):
+            a = int(np.searchsorted(tr_ts, t, side="left"))
+            b = int(np.searchsorted(tr_ts, t + 5000, side="left"))
+            if b > a:
+                sub = tr_df.slice(a, b - a)
+                vol = float((sub["price"] * sub["size"]).sum())
+        bids.append(bid); asks.append(ask); b1s.append(b1); a1s.append(a1); vols.append(vol)
+    return {"ts_ms": ts_ms, "symbol": sym, "version": ver,
+            "offsets_ms": offsets, "bids": bids, "asks": asks,
+            "b1": b1s, "a1": a1s, "vol5s_usd": vols}
+
+
 async def _apply_trade(ver: str, sym: str, ts_ms: int, res: dict, tick: float) -> None:
     net_bps = float(res["net_bps"])
     weight = max(float(res.get("weight") or 1.0), 0.0)
@@ -348,24 +435,18 @@ async def _apply_trade(ver: str, sym: str, ts_ms: int, res: dict, tick: float) -
 
 async def _eval_pending(ver: str, sym: str, ts_ms: int, tick: float,
                         feats: dict | None = None) -> None:
-    base = {"ts_ms": ts_ms, "symbol": sym, "version": ver,
-            "absorption30": (feats or {}).get("absorption30"),
-            "spread_bps": (feats or {}).get("spread_bps"),
-            "rel_vol30": (feats or {}).get("rel_vol30"),
-            "cvd30": (feats or {}).get("cvd30"),
-            "ret30_bps": (feats or {}).get("ret30_bps"),
-            "vol60_usd": (feats or {}).get("vol60_usd"),
-            "liq_total_usd_30s": (feats or {}).get("liq_total_usd_30s"),
-            "accepted": True, "skip_reason": "", "entry_filled": False,
-            "exit_mode": "", "net_bps": None, "fill_weight": None, "reason": ""}
+    base = {"ts_ms": ts_ms, "symbol": sym, "version": ver}
+    base.update(feats or {})
+    base.update({"accepted": True, "skip_reason": "", "entry_filled": False,
+                 "exit_mode": "", "net_bps": None, "fill_weight": None, "reason": ""})
     try:
         delay = max(0.0, (ts_ms + EVAL_DELAY_SEC * 1000 - int(time.time() * 1000)) / 1000.0)
         await asyncio.sleep(delay)
         # копируем буферы, чтобы не зависеть от их чистки
         tr_list = [(t, b, p, s) for (t, b, p, s) in list(trades_buf.get(sym, []))
                    if ts_ms - 2000 <= t <= ts_ms + EVAL_DELAY_SEC * 1000 + 5000]
-        ob_list = [(t, bid, ask, b1, a1) for (t, bid, ask, b1, a1) in list(books_buf.get(sym, []))
-                   if ts_ms - 2000 <= t <= ts_ms + EVAL_DELAY_SEC * 1000 + 5000]
+        ob_list = [x for x in list(books_buf.get(sym, []))
+                   if ts_ms - 2000 <= x[0] <= ts_ms + EVAL_DELAY_SEC * 1000 + 5000]
         if not tr_list or not ob_list:
             # после рестарта/потери буфера — читаем сырые parquet за этот день
             tr_df, ob_df = SE.load_market_slice(sym, SE.dates_for_ts(ts_ms))
@@ -401,12 +482,23 @@ async def _eval_pending(ver: str, sym: str, ts_ms: int, tick: float,
             order_usd=SIZE_USD)
         base["entry_filled"] = bool(res.get("entry_filled"))
         base["reason"] = res.get("reason") or ""
+        for k, v in res.items():
+            if k not in ("entry_filled", "reason", "net_bps", "weight", "exit_mode"):
+                base[k] = v
+        # путь цены на 5 минут вперёд (шаг 5с) для принятого сигнала
+        try:
+            _log_path(_path_row(ver, sym, ts_ms, ob_df, tr_df))
+        except Exception:  # noqa: BLE001
+            pass
         if res.get("entry_filled") and res.get("net_bps") is not None:
             base["exit_mode"] = res.get("exit_mode") or ""
             base["net_bps"] = float(res["net_bps"])
             base["fill_weight"] = float(res.get("weight") or 1.0)
             base["reason"] = "ok"
             await _apply_trade(ver, sym, ts_ms, res, tick)
+            tr_row = dict(base)
+            tr_row["balance_after"] = _read_balance(ver)
+            _log_trade(tr_row)
         _log_signal(base)
     except Exception as e:  # noqa: BLE001
         print(f"pending eval error {ver} {sym}: {e}", flush=True)
@@ -426,29 +518,81 @@ async def _run_pending(item: dict) -> None:
 
 
 def _on_signal(ver: str, sym: str, ts_ms: int, tick: float, feats: dict | None = None) -> None:
+    feats = dict(feats or {})
+    feats.update(_account_context(ver, ts_ms))
     if not _risk_ok(ver, sym, ts_ms):
-        _log_signal({"ts_ms": ts_ms, "symbol": sym, "version": ver,
-                     "absorption30": (feats or {}).get("absorption30"),
-                     "spread_bps": (feats or {}).get("spread_bps"),
-                     "rel_vol30": (feats or {}).get("rel_vol30"),
-                     "cvd30": (feats or {}).get("cvd30"),
-                     "ret30_bps": (feats or {}).get("ret30_bps"),
-                     "vol60_usd": (feats or {}).get("vol60_usd"),
-                     "liq_total_usd_30s": (feats or {}).get("liq_total_usd_30s"),
-                     "accepted": False, "skip_reason": "risk",
-                     "entry_filled": False, "exit_mode": "", "net_bps": None,
-                     "fill_weight": None, "reason": ""})
+        row = {"ts_ms": ts_ms, "symbol": sym, "version": ver}
+        row.update(feats)
+        row.update({"accepted": False, "skip_reason": "risk",
+                    "entry_filled": False, "exit_mode": "", "net_bps": None,
+                    "fill_weight": None, "reason": ""})
+        _log_signal(row)
         return
     key = (ver, sym, ts_ms)
     if key in pending_items:
         return
     item = {"version": ver, "symbol": sym, "ts_ms": ts_ms, "tick": tick,
-            "feats": feats or {}}
+            "feats": feats}
     pending_items[key] = item
     last_signal_ts[(ver, sym)] = ts_ms
     pending_count[ver] += 1
     _save_pending()
     asyncio.create_task(_run_pending(item))
+
+
+def _window_vwap(dq: deque, now_ms: int, win_ms: int) -> float:
+    cut = now_ms - win_ms
+    usd = 0.0; sz = 0.0
+    for t, _b, p, q in reversed(dq):
+        if t <= cut:
+            break
+        usd += p * q; sz += q
+    return usd / sz if sz > 0 else float("nan")
+
+
+def _big_stats(dq: deque, now_ms: int, win_ms: int = 30_000) -> tuple:
+    cut = now_ms - win_ms
+    vol = 0.0; bb = 0.0; bs = 0.0
+    last_trade = None; last_big = None
+    for t, is_buy, p, q in reversed(dq):
+        if t > now_ms:
+            continue
+        if last_trade is None:
+            last_trade = t
+        u = p * q
+        if t <= cut:
+            break
+        vol += u
+        if u >= 10_000.0:
+            if last_big is None:
+                last_big = t
+            if is_buy:
+                bb += u
+            else:
+                bs += u
+    big = bb + bs
+    return ((big / vol if vol > 0 else float("nan")),
+            ((bb - bs) / big if big > 0 else float("nan")),
+            (now_ms - last_trade) / 1000.0 if last_trade is not None else float("nan"),
+            (now_ms - last_big) / 1000.0 if last_big is not None else float("nan"))
+
+
+def _liq_stats(dq: deque, now_ms: int, win_ms: int = 30_000) -> tuple:
+    cut = now_ms - win_ms
+    buy = 0.0; sell = 0.0
+    for t, is_sell, p, q in reversed(dq):
+        if t <= cut:
+            break
+        if t > now_ms:
+            continue
+        u = p * q
+        if is_sell:
+            sell += u
+        else:
+            buy += u
+    tot = buy + sell
+    imb = (buy - sell) / tot if tot > 0 else float("nan")
+    return buy, sell, tot, imb
 
 
 def _tick(now_ms: int) -> None:
@@ -458,11 +602,10 @@ def _tick(now_ms: int) -> None:
         tb = trades_buf.get(sym)
         book = _book_at(sym, now_ms)
         if book is None:
-            # всё равно двигаем историю оборота, чтобы не было дыр
             vol30 = _window_stats(tb, now_ms, 30_000)[0] if tb else 0.0
             vol_hist[sym].append(vol30)
             continue
-        bts, bid, ask, b1, a1 = book
+        bts, bid, ask, b1, a1, b5, a5, b10, a10, d5_usd = book
         mid = (bid + ask) / 2.0
         if mid <= 0:
             vol_hist[sym].append(0.0)
@@ -485,21 +628,38 @@ def _tick(now_ms: int) -> None:
         absorption30 = (abs(cvd30) * rel30 / (abs(ret30) + 1.0)
                         if math.isfinite(cvd30) and math.isfinite(rel30) else float("nan"))
         vol60 = _window_stats(tb, now_ms, 60_000)[0]
-        liq_tot = _liq_total(liq_buf.get(sym, deque()), now_ms, 30_000)
-        trigger = ((math.isfinite(rel30) and rel30 > 2.5)
-                   or (liq_tot > 0.0)
-                   or (math.isfinite(cvd30) and abs(cvd30) > 0.6)
-                   or (math.isfinite(ret30) and abs(ret30) > 10.0))
-        if not trigger:
+        liq_buy, liq_sell, liq_tot, liq_imb = _liq_stats(liq_buf.get(sym, deque()), now_ms)
+        trigger_rel = math.isfinite(rel30) and rel30 > 2.5
+        trigger_liq = liq_tot > 0.0
+        trigger_cvd = math.isfinite(cvd30) and abs(cvd30) > 0.6
+        trigger_ret = math.isfinite(ret30) and abs(ret30) > 10.0
+        # обновляем истории стакана/ликвидаций на каждом тике
+        spread_hist[sym].append(spread_bps)
+        depth_hist[sym].append(d5_usd)
+        liq_hist[sym].append(liq_tot)
+        imb5 = ((b5 - a5) / (b5 + a5)) if (b5 + a5) > 0 else float("nan")
+        imb_chg5 = imb5 - prev_imb5[sym] if sym in prev_imb5 else float("nan")
+        hist5 = imb5_hist[sym]
+        imb_chg30 = imb5 - hist5[-6] if len(hist5) >= 6 else float("nan")
+        hist5.append(imb5)
+        d5_30 = depth_hist[sym][-6] if len(depth_hist[sym]) >= 6 else float("nan")
+        depth_chg = ((d5_usd / d5_30 - 1.0) * 100.0) if d5_30 and d5_30 > 0 else float("nan")
+        med_spread = statistics.median(spread_hist[sym]) if len(spread_hist[sym]) >= 36 else float("nan")
+        spread_rel = spread_bps / med_spread if med_spread and med_spread > 0 else float("nan")
+        med_depth = statistics.median(depth_hist[sym]) if len(depth_hist[sym]) >= 36 else float("nan")
+        rel_depth5 = d5_usd / med_depth if med_depth and med_depth > 0 else float("nan")
+        b1_chg = ((b1 / prev_b1[sym] - 1.0) * 100.0) if prev_b1.get(sym, 0) > 0 else float("nan")
+        a1_chg = ((a1 / prev_a1[sym] - 1.0) * 100.0) if prev_a1.get(sym, 0) > 0 else float("nan")
+        med_liq = statistics.median(liq_hist[sym]) if len(liq_hist[sym]) >= 36 else float("nan")
+        liq_rel = liq_tot / med_liq if med_liq and med_liq > 0 else float("nan")
+        prev_b1[sym] = b1; prev_a1[sym] = a1; prev_imb5[sym] = imb5
+        if not (trigger_rel or trigger_liq or trigger_cvd or trigger_ret):
             continue
         if now_ms - last_event_ts.get(sym, -10**18) < 300_000:
             continue
         last_event_ts[sym] = now_ms
         if vol60 < MIN_TURNOVER_60S:
             continue
-        feats = {"absorption30": absorption30, "spread_bps": spread_bps,
-                 "rel_vol30": rel30, "cvd30": cvd30, "ret30_bps": ret30,
-                 "vol60_usd": vol60, "liq_total_usd_30s": liq_tot}
         info = instruments.get(sym)
         if not info or info.get("status") != "Trading":
             continue
@@ -507,6 +667,54 @@ def _tick(now_ms: int) -> None:
         if not ok:
             continue
         tick = float(info.get("tick_size") or 0.0)
+        # полный снимок признаков на момент сигнала
+        vol10, buy10, sell10, cnt10 = _window_stats(tb, now_ms, 10_000)
+        _, buy60, sell60, _ = _window_stats(tb, now_ms, 60_000)
+        cnt30 = _window_stats(tb, now_ms, 30_000)[3]
+        last10 = _last_price_before(tb, now_ms - 10_000)
+        last60 = _last_price_before(tb, now_ms - 60_000)
+        ret10 = (last_px / last10 - 1.0) * 1e4 if last10 and last10 > 0 else float("nan")
+        ret60 = (last_px / last60 - 1.0) * 1e4 if last60 and last60 > 0 else float("nan")
+        vwap30 = _window_vwap(tb, now_ms, 30_000)
+        vwap_dev = ((last_px - vwap30) / vwap30 * 1e4) if math.isfinite(vwap30) and vwap30 > 0 else float("nan")
+        cvd10 = (buy10 - sell10) / vol10 if vol10 > 0 else float("nan")
+        cvd60 = (buy60 - sell60) / vol60 if vol60 > 0 else float("nan")
+        big_share, big_cvd, since_tr, since_big = _big_stats(tb, now_ms)
+        micro = (((bid * a1 + ask * b1) / (b1 + a1) - mid) / mid * 1e4
+                 if (b1 + a1) > 0 else float("nan"))
+        imb1 = (b1 - a1) / (b1 + a1) if (b1 + a1) > 0 else float("nan")
+        imb10 = (b10 - a10) / (b10 + a10) if (b10 + a10) > 0 else float("nan")
+        triggers = [n for n, v in (("relvol", trigger_rel), ("liq", trigger_liq),
+                                   ("cvd", trigger_cvd), ("ret", trigger_ret)) if v]
+        feats = {
+            "side": "short", "horizon_sec": HORIZON_SEC,
+            "triggers": ",".join(triggers),
+            "tr_vol_usd_10s": vol10, "tr_vol_usd_30s": vol30, "tr_vol_usd_60s": vol60,
+            "tr_rel_vol_30s": rel30, "tr_cvd_10s": cvd10, "tr_cvd_30s": cvd30,
+            "tr_cvd_60s": cvd60, "tr_count_10s": cnt10, "tr_count_30s": cnt30,
+            "tr_avg_usd_10s": vol10 / cnt10 if cnt10 > 0 else float("nan"),
+            "tr_ret_10s_bps": ret10, "tr_ret_30s_bps": ret30, "tr_ret_60s_bps": ret60,
+            "tr_vwap_dev_30s_bps": vwap_dev, "tr_absorption_30s": absorption30,
+            "tr_big_share_30s": big_share, "tr_big_cvd_30s": big_cvd,
+            "tr_since_trade_sec": since_tr, "tr_since_big_sec": since_big,
+            "liq_buy_usd_30s": liq_buy, "liq_sell_usd_30s": liq_sell,
+            "liq_total_usd_30s": liq_tot, "liq_imb_30s": liq_imb, "liq_rel_30s": liq_rel,
+            "ob_spread_bps": spread_bps, "ob_microprice_bps": micro,
+            "ob_imbalance_1": imb1, "ob_imbalance_5": imb5, "ob_imbalance_10": imb10,
+            "ob_rel_depth_5": rel_depth5, "ob_imb_chg_5s": imb_chg5,
+            "ob_imb_chg_30s": imb_chg30, "ob_depth_chg_5_30s_pct": depth_chg,
+            "ob_spread_rel_60m": spread_rel, "ob_b1_chg_5s_pct": b1_chg,
+            "ob_a1_chg_5s_pct": a1_chg, "hour_utc": (now_ms // 3_600_000) % 24,
+            "ob_bid": bid, "ob_ask": ask, "ob_mid": mid, "ob_b1": b1, "ob_a1": a1,
+            "ob_b5": b5, "ob_a5": a5, "ob_b10": b10, "ob_a10": a10,
+            "ob_depth_usd5": d5_usd,
+            "queue_notional_usd": (a1 * ask if "short" else b1 * bid),
+            "queue_to_turnover_30s": (a1 * ask / vol30) if vol30 > 0 else None,
+            "tick_size": tick, "qty_step": info.get("qty_step"),
+            "min_order_qty": info.get("min_order_qty"),
+            "min_notional": info.get("min_notional"),
+            "absorption30": absorption30, "spread_bps": spread_bps, "rel_vol30": rel30,
+        }
         for ver in VERSIONS:
             if _version_condition(ver, feats):
                 _on_signal(ver, sym, now_ms, tick, feats)
@@ -543,11 +751,14 @@ def _process_message(msg: dict, now_ms: int) -> None:
         try:
             ts = int(msg["ts"]); bid = float(msg["bid"]); ask = float(msg["ask"])
             b1 = float(msg.get("b1") or 0.0); a1 = float(msg.get("a1") or 0.0)
+            b5 = float(msg.get("b5") or 0.0); a5 = float(msg.get("a5") or 0.0)
+            b10 = float(msg.get("b10") or 0.0); a10 = float(msg.get("a10") or 0.0)
+            d5 = float(msg.get("d5_usd") or 0.0)
         except Exception:  # noqa: BLE001
             return
         if bid <= 0 or ask <= 0 or ask < bid:
             return
-        books_buf[sym].append((ts, bid, ask, b1, a1))
+        books_buf[sym].append((ts, bid, ask, b1, a1, b5, a5, b10, a10, d5))
 
 
 async def _handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
