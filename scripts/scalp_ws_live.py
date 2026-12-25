@@ -57,6 +57,8 @@ MIN_TURNOVER_60S = float(RISK.get("min_turnover_usd_60s", 500.0))
 
 _VERSIONS_CFG = load_toml("scalp_paper_versions.toml").get("versions", {})
 VERSIONS = {v: (cfg["state"], cfg["condition"]) for v, cfg in _VERSIONS_CFG.items()}
+MAX_CONCURRENT_BY_VERSION = {v: int(cfg.get("max_concurrent", MAX_CONCURRENT))
+                             for v, cfg in _VERSIONS_CFG.items()}
 
 trades_buf: dict[str, deque] = defaultdict(deque)
 books_buf: dict[str, deque] = defaultdict(deque)
@@ -302,7 +304,8 @@ def _risk_ok(ver: str, sym: str, ts_ms: int) -> bool:
             active += 1
         if tts // 86_400_000 == day:
             today_pnl += float(t.get("pnl_usd") or 0.0)
-    if active + pending_count[ver] >= MAX_CONCURRENT:
+    limit = MAX_CONCURRENT_BY_VERSION.get(ver, MAX_CONCURRENT)
+    if active + pending_count[ver] >= limit:
         return False
     balance = float(st.get("balance") or 200.0)
     day_start = balance - today_pnl
@@ -379,6 +382,15 @@ async def _eval_pending(ver: str, sym: str, ts_ms: int, tick: float,
                 "best_bid": [x[1] for x in ob_list], "best_ask": [x[2] for x in ob_list],
                 "bid_sz_1": [x[3] for x in ob_list], "ask_sz_1": [x[4] for x in ob_list],
                 "gap_detected": [False] * len(ob_list)})
+        # если в буфере нет стакана на момент сигнала (например, после рестарта),
+        # добираем сырые данные за день
+        if ob_df is None or SE._book_at(ob_df, ts_ms) is None:
+            raw_tr, raw_ob = SE.load_market_slice(sym, SE.dates_for_ts(ts_ms))
+            if raw_tr is None or raw_ob is None:
+                base["reason"] = "no_market_data"
+                _log_signal(base)
+                return
+            tr_df, ob_df = raw_tr, raw_ob
         res = EV.simulate_variant(
             sym, ts_ms, HORIZON_SEC, "short", tr_df, ob_df, tick=tick,
             entry_inside_ticks=0, exit_inside_ticks=EXIT_INSIDE_TICKS,
