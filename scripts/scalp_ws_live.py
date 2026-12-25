@@ -59,6 +59,8 @@ _VERSIONS_CFG = load_toml("scalp_paper_versions.toml").get("versions", {})
 VERSIONS = {v: (cfg["state"], cfg["condition"]) for v, cfg in _VERSIONS_CFG.items()}
 MAX_CONCURRENT_BY_VERSION = {v: int(cfg.get("max_concurrent", MAX_CONCURRENT))
                              for v, cfg in _VERSIONS_CFG.items()}
+ENTRY_INSIDE_BY_VERSION = {v: int(cfg.get("entry_inside_ticks", 0))
+                           for v, cfg in _VERSIONS_CFG.items()}
 
 trades_buf: dict[str, deque] = defaultdict(deque)
 books_buf: dict[str, deque] = defaultdict(deque)
@@ -474,7 +476,8 @@ async def _eval_pending(ver: str, sym: str, ts_ms: int, tick: float,
             tr_df, ob_df = raw_tr, raw_ob
         res = EV.simulate_variant(
             sym, ts_ms, HORIZON_SEC, "short", tr_df, ob_df, tick=tick,
-            entry_inside_ticks=0, exit_inside_ticks=EXIT_INSIDE_TICKS,
+            entry_inside_ticks=ENTRY_INSIDE_BY_VERSION.get(ver, 0),
+            exit_inside_ticks=EXIT_INSIDE_TICKS,
             spread_aware_timeout=SPREAD_AWARE_TIMEOUT,
             taker_max_spread_bps=TAKER_MAX_SPREAD_BPS,
             max_extra_exit_stages=MAX_EXTRA_EXIT_STAGES,
